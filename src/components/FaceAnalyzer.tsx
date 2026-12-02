@@ -17,6 +17,7 @@ import {
   X,
   Loader2,
   Palette,
+  User,
 } from 'lucide-react';
 import {
   ClassificationResult,
@@ -75,6 +76,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const [selectedFrameColor, setSelectedFrameColor] = useState<FrameColorOption | null>(null);
   const [selectedLensTint, setSelectedLensTint] = useState<LensTintOption | null>(null);
   const [isRenderingCanvas, setIsRenderingCanvas] = useState<boolean>(false);
+  const [failedThumbnails, setFailedThumbnails] = useState<Record<string, boolean>>({});
 
   // DOM Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -379,10 +381,10 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const handleSelectSample = async (sample: SampleFace) => {
     setErrorMessage(null);
     if (onReset) onReset();
-    setImageSrc(sample.thumbnailUrl);
+    setImageSrc(sample.url);
 
     try {
-      const img = await loadImage(sample.thumbnailUrl);
+      const img = await loadImage(sample.url);
       await processImageForLandmarks(img, sample);
     } catch (err: any) {
       console.error('Gagal memuat foto sampel:', err);
@@ -624,10 +626,23 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
                     disabled={analyzing}
                     className="group relative p-3 rounded-2xl bg-cream-50 hover:bg-white border border-cream-200 hover:border-terracotta-300 hover:shadow-md transition text-left flex items-center space-x-3"
                   >
-                    <div
-                      className="w-12 h-14 rounded-xl overflow-hidden shrink-0 border border-cream-300 shadow-sm"
-                      dangerouslySetInnerHTML={{ __html: sample.thumbnailUrl }}
-                    />
+                    <div className="w-12 h-12 rounded-lg overflow-hidden flex-shrink-0 bg-stone-200 border border-cream-300 shadow-sm flex items-center justify-center">
+                      {failedThumbnails[sample.id] ? (
+                        <User className="w-6 h-6 text-stone-500" />
+                      ) : (
+                        <img
+                          src={sample.url}
+                          alt={sample.name}
+                          className="w-full h-full object-cover"
+                          onError={() =>
+                            setFailedThumbnails((prev) => ({
+                              ...prev,
+                              [sample.id]: true,
+                            }))
+                          }
+                        />
+                      )}
+                    </div>
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-charcoal-800 group-hover:text-terracotta-600 transition truncate">
                         {sample.name}
