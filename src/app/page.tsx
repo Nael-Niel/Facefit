@@ -70,19 +70,29 @@ export default function Home() {
             </div>
 
             {/* Layout Grid: Centered if no result yet, 2-column split if results available */}
-            {classification ? (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-                {/* Panel Kiri (5 Kolom): Canvas Try-on interaktif & kontrol */}
-                <div className="lg:col-span-6 xl:col-span-6 lg:sticky lg:top-28">
-                  <FaceAnalyzer
-                    onAnalysisComplete={handleAnalysisComplete}
-                    onReset={handleReset}
-                    selectedEyewear={selectedEyewear}
-                    onSelectEyewear={setSelectedEyewear}
-                  />
-                </div>
+            <div
+              className={
+                classification
+                  ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 items-start'
+                  : 'max-w-3xl mx-auto'
+              }
+            >
+              {/* Panel Kiri: Canvas Try-on interaktif & kontrol (tetap mounted agar state & canvasRef terjaga) */}
+              <div
+                className={
+                  classification ? 'lg:col-span-6 xl:col-span-6 lg:sticky lg:top-28' : ''
+                }
+              >
+                <FaceAnalyzer
+                  onAnalysisComplete={handleAnalysisComplete}
+                  onReset={handleReset}
+                  selectedEyewear={selectedEyewear}
+                  onSelectEyewear={setSelectedEyewear}
+                />
+              </div>
 
-                {/* Panel Kanan (6 Kolom): Hasil Analisis (Atas) & Rekomendasi Frame (Bawah) */}
+              {/* Panel Kanan: Hasil Analisis (Atas) & Rekomendasi Frame (Bawah) */}
+              {classification && (
                 <div className="lg:col-span-6 xl:col-span-6 space-y-6">
                   {/* Panel Kanan Atas: Badge Bentuk Wajah, Confidence, Tabel Metrik Rasio */}
                   <AnalysisResultCard classification={classification} />
@@ -94,17 +104,8 @@ export default function Home() {
                     onSelectFrame={(frame) => setSelectedEyewear(frame)}
                   />
                 </div>
-              </div>
-            ) : (
-              <div className="max-w-3xl mx-auto">
-                <FaceAnalyzer
-                  onAnalysisComplete={handleAnalysisComplete}
-                  onReset={handleReset}
-                  selectedEyewear={selectedEyewear}
-                  onSelectEyewear={setSelectedEyewear}
-                />
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </section>
       </main>

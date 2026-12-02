@@ -5,19 +5,41 @@ import { FaceMetrics } from './faceGeometry';
 
 export interface RenderOptions {
   canvas: HTMLCanvasElement;
-  sourceImage: HTMLImageElement | HTMLVideoElement;
+  sourceImage: HTMLImageElement | string;
   metrics: FaceMetrics | null;
   selectedEyewear: EyewearModel | null;
   showFaceMesh: boolean;
-  scaleAdjustment?: number; // 0.8 to 1.3 (default 1.0)
-  offsetYAdjustment?: number; // -50 to +50 (default 0)
+  scaleAdjustment?: number;
+  offsetYAdjustment?: number;
 }
 
-// In-memory cache for parsed SVG images to enable buttery smooth re-rendering
 const svgImageCache = new Map<string, HTMLImageElement>();
 
 /**
- * Mendapatkan elemen HTMLImageElement dari string SVG
+ * Memastikan gambar (foto dasar maupun data URL) termuat 100% sebelum diproses di canvas.
+ */
+export function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        resolve(img);
+      } else {
+        reject(new Error('Gambar berhasil dimuat tetapi memiliki dimensi 0x0.'));
+      }
+    };
+    img.onerror = () => {
+      reject(new Error('Gagal memuat sumber gambar untuk dirender di kanvas.'));
+    };
+    img.src = src;
+  });
+}
+
+/**
+ * Mendapatkan elemen HTMLImageElement dari string SVG kacamata dengan penanganan error Blob URL.
  */
 export function getOrCreateSvgImage(eyewear: EyewearModel): Promise<HTMLImageElement> {
   const cached = svgImageCache.get(eyewear.id);
@@ -26,24 +48,42 @@ export function getOrCreateSvgImage(eyewear: EyewearModel): Promise<HTMLImageEle
   }
 
   return new Promise((resolve, reject) => {
-    const img = new Image();
-    const blob = new Blob([eyewear.svgString], { type: 'image/svg+xml;charset=utf-8' });
-    const blobUrl = URL.createObjectURL(blob);
-    img.src = blobUrl;
+    let blobUrl: string | null = null;
+    try {
+      const blob = new Blob([eyewear.svgString], { type: 'image/svg+xml;charset=utf-8' });
+      blobUrl = URL.createObjectURL(blob);
+    } catch (err) {
+      console.error('Gagal membuat Blob URL untuk SVG kacamata:', eyewear.name, err);
+      reject(err instanceof Error ? err : new Error('Gagal membuat Blob URL SVG kacamata.'));
+      return;
+    }
 
+    const img = new Image();
     img.onload = () => {
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+      }
       svgImageCache.set(eyewear.id, img);
       resolve(img);
     };
-    img.onerror = (err) => {
-      console.error('Gagal memuat gambar SVG kacamata:', eyewear.name, err);
-      reject(err);
+    img.onerror = () => {
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+      }
+      const error = new Error(`Gagal memuat aset SVG kacamata: ${eyewear.name}`);
+      console.error(error.message);
+      reject(error);
     };
+    img.src = blobUrl;
   });
 }
 
 /**
- * Fungsi utama render canvas: foto dasar + face mesh (opsional) + overlay kacamata
+ * Fungsi utama render canvas dengan urutan ketat:
+ * 1. Clear Canvas
+ * 2. Draw Base Image
+ * 3. Draw Mesh / Landmark Lines (jika showFaceMesh === true)
+ * 4. Draw Glasses Overlay (Auto-Scaling 1.15 * L_pipi, Auto-Rotation theta, Center Snapping Landmark 168)
  */
 export async function renderTryOnCanvas({
   canvas,
@@ -57,87 +97,77 @@ export async function renderTryOnCanvas({
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // Tentukan ukuran internal canvas sesuai ukuran asli gambar/video
-  const srcWidth =
-    'naturalWidth' in sourceImage
-      ? sourceImage.naturalWidth
-      : 'videoWidth' in sourceImage
-      ? sourceImage.videoWidth
-      : canvas.width;
+  const baseImg =
+    typeof sourceImage === 'string' ? await loadImage(sourceImage) : sourceImage;
 
-  const srcHeight =
-    'naturalHeight' in sourceImage
-      ? sourceImage.naturalHeight
-      : 'videoHeight' in sourceImage
-      ? sourceImage.videoHeight
-      : canvas.height;
-
-  if (srcWidth === 0 || srcHeight === 0) return;
-
-  if (canvas.width !== srcWidth || canvas.height !== srcHeight) {
-    canvas.width = srcWidth;
-    canvas.height = srcHeight;
+  if (!baseImg.complete || baseImg.naturalWidth === 0 || baseImg.naturalHeight === 0) {
+    throw new Error('Foto dasar belum siap atau memiliki dimensi tidak valid.');
   }
 
-  // 1. Gambar foto asli pengguna ke Canvas
+  const width = baseImg.naturalWidth;
+  const height = baseImg.naturalHeight;
+
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+
+  // 1. Clear Canvas
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(sourceImage, 0, 0, canvas.width, canvas.height);
 
-  // Jika metrik wajah tersedia, lakukan overlay
-  if (metrics) {
-    // 2. Gambar overlay kacamata (jika ada kacamata yang dipilih)
-    if (selectedEyewear) {
-      try {
-        const eyewearImg = await getOrCreateSvgImage(selectedEyewear);
+  // 2. Draw Base Image
+  ctx.drawImage(baseImg, 0, 0, canvas.width, canvas.height);
 
-        const { eyeLeftOuter, eyeRightOuter, noseBridge, cheekLeft, cheekRight } = metrics.points;
+  if (!metrics) return;
 
-        // A. Posisi Pusat: Titik 168 (nose bridge)
-        // Hitung sudut rotasi kepala dari titik luar mata: atan2(y263 - y33, x263 - x33)
-        const dEyeX = eyeRightOuter.x - eyeLeftOuter.x;
-        const dEyeY = eyeRightOuter.y - eyeLeftOuter.y;
-        const angle = Math.atan2(dEyeY, dEyeX);
+  // 3. Draw Mesh / Landmark Lines (Jika showFaceMesh aktif)
+  if (showFaceMesh) {
+    drawFaceGeometryMesh(ctx, metrics);
+  }
 
-        // B. Lebar Kacamata: 1.15 * L_pipi dikalikan scale factor
-        const cheekWidth = Math.sqrt(
-          Math.pow(cheekRight.x - cheekLeft.x, 2) + Math.pow(cheekRight.y - cheekLeft.y, 2)
-        );
-        const baseWidth = cheekWidth * 1.15;
-        const glassesWidth = baseWidth * scaleAdjustment;
-        const aspectRatio = selectedEyewear.frameHeight / selectedEyewear.frameWidth;
-        const glassesHeight = glassesWidth * aspectRatio;
+  // 4. Draw Glasses Overlay
+  if (selectedEyewear) {
+    try {
+      const eyewearImg = await getOrCreateSvgImage(selectedEyewear);
 
-        // C. Posisi (x, y) dengan koreksi offset arah tegak lurus kepala (offset Y lokal)
-        const perpX = -Math.sin(angle);
-        const perpY = Math.cos(angle);
+      const { eyeLeftOuter, eyeRightOuter, noseBridge, cheekLeft, cheekRight } = metrics.points;
 
-        // Koreksi vertikal: sedikit dinaikkan sekitar 5% dari tinggi kacamata agar pas di hidung
-        const naturalBridgeOffset = -glassesHeight * 0.04;
-        const totalOffsetY = naturalBridgeOffset + offsetYAdjustment;
+      // Auto-Rotation: theta = atan2(y263 - y33, x263 - x33)
+      const dEyeX = eyeRightOuter.x - eyeLeftOuter.x;
+      const dEyeY = eyeRightOuter.y - eyeLeftOuter.y;
+      const angle = Math.atan2(dEyeY, dEyeX);
 
-        const centerX = noseBridge.x + perpX * totalOffsetY;
-        const centerY = noseBridge.y + perpY * totalOffsetY;
+      // Auto-Scaling: 1.15 * L_pipi dikalikan faktor fine-tuning
+      const cheekWidth = Math.sqrt(
+        Math.pow(cheekRight.x - cheekLeft.x, 2) + Math.pow(cheekRight.y - cheekLeft.y, 2)
+      );
+      const baseWidth = cheekWidth * 1.15;
+      const glassesWidth = baseWidth * scaleAdjustment;
+      const aspectRatio = selectedEyewear.frameHeight / selectedEyewear.frameWidth;
+      const glassesHeight = glassesWidth * aspectRatio;
 
-        // Render kacamata dengan rotasi dan penskalaan
-        ctx.save();
-        ctx.translate(centerX, centerY);
-        ctx.rotate(angle);
-        ctx.drawImage(
-          eyewearImg,
-          -glassesWidth / 2,
-          -glassesHeight / 2,
-          glassesWidth,
-          glassesHeight
-        );
-        ctx.restore();
-      } catch (err) {
-        console.error('Error saat merender kacamata di canvas:', err);
-      }
-    }
+      // Center Snapping pada Landmark 168 (Nose Bridge) + fine-tuning offset Y lokal
+      const perpX = -Math.sin(angle);
+      const perpY = Math.cos(angle);
+      const naturalBridgeOffset = -glassesHeight * 0.04;
+      const totalOffsetY = naturalBridgeOffset + offsetYAdjustment;
 
-    // 3. Gambar Titik Geometri (Face Mesh) jika diaktifkan
-    if (showFaceMesh) {
-      drawFaceGeometryMesh(ctx, metrics);
+      const centerX = noseBridge.x + perpX * totalOffsetY;
+      const centerY = noseBridge.y + perpY * totalOffsetY;
+
+      ctx.save();
+      ctx.translate(centerX, centerY);
+      ctx.rotate(angle);
+      ctx.drawImage(
+        eyewearImg,
+        -glassesWidth / 2,
+        -glassesHeight / 2,
+        glassesWidth,
+        glassesHeight
+      );
+      ctx.restore();
+    } catch (err) {
+      console.error('Error saat merender kacamata di canvas:', err);
     }
   }
 }
@@ -151,7 +181,6 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
 
   ctx.save();
 
-  // Helper untuk menggambar garis ukur dengan gaya elegan
   const drawMeasureLine = (
     p1: { x: number; y: number },
     p2: { x: number; y: number },
@@ -160,7 +189,6 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     label: string,
     valText: string
   ) => {
-    // Garis Utama
     ctx.beginPath();
     ctx.strokeStyle = color;
     ctx.lineWidth = lineWidth * scale;
@@ -168,13 +196,11 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     ctx.moveTo(p1.x, p1.y);
     ctx.lineTo(p2.x, p2.y);
     ctx.stroke();
-    ctx.setLineDash([]); // reset dash
+    ctx.setLineDash([]);
 
-    // Titik Ujung
     drawPoint(p1, color, 4 * scale);
     drawPoint(p2, color, 4 * scale);
 
-    // Label di tengah garis
     const midX = (p1.x + p2.x) / 2;
     const midY = (p1.y + p2.y) / 2;
 
@@ -195,7 +221,6 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     ctx.fillText(text, midX, midY);
   };
 
-  // Helper menggambar landmark bulat
   function drawPoint(p: { x: number; y: number }, color: string, radius: number) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
@@ -206,7 +231,7 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     ctx.stroke();
   }
 
-  // A. Garis Tinggi Wajah P (Landmark 10 -> 152) - Terracotta / Aksen Primer
+  // A. Garis Tinggi Wajah P (Landmark 10 -> 152)
   drawMeasureLine(
     points.foreheadTop,
     points.chinBottom,
@@ -216,7 +241,7 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     `${Math.round(metrics.faceHeight)}px`
   );
 
-  // B. Garis Lebar Dahi (Landmark 103 -> 332) - Warm Gold
+  // B. Garis Lebar Dahi (Landmark 103 -> 332)
   drawMeasureLine(
     points.templeLeft,
     points.templeRight,
@@ -226,7 +251,7 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     `${Math.round(metrics.foreheadWidth)}px`
   );
 
-  // C. Garis Lebar Pipi (Landmark 234 -> 454) - Olive Green / Aksen Sekunder
+  // C. Garis Lebar Pipi (Landmark 234 -> 454)
   drawMeasureLine(
     points.cheekLeft,
     points.cheekRight,
@@ -236,7 +261,7 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     `${Math.round(metrics.cheekboneWidth)}px`
   );
 
-  // D. Garis Lebar Rahang (Landmark 172 -> 397) - Blueish Slate
+  // D. Garis Lebar Rahang (Landmark 172 -> 397)
   drawMeasureLine(
     points.jawLeft,
     points.jawRight,
@@ -246,8 +271,8 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     `${Math.round(metrics.jawWidth)}px`
   );
 
-  // E. Titik Nose Bridge & Mata (Highlight Try-on Anchors)
-  drawPoint(points.noseBridge, '#EF4444', 5 * scale); // Titik pusat kacamata (Merah cerah)
+  // E. Titik Nose Bridge & Mata
+  drawPoint(points.noseBridge, '#EF4444', 5 * scale);
   drawPoint(points.eyeLeftOuter, '#10B981', 3.5 * scale);
   drawPoint(points.eyeRightOuter, '#10B981', 3.5 * scale);
 

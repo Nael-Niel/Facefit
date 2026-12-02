@@ -15,7 +15,7 @@ import {
   RotateCcw,
   Timer,
   X,
-  Check,
+  Loader2,
 } from 'lucide-react';
 import {
   ClassificationResult,
@@ -25,6 +25,7 @@ import {
   getFaceLandmarker,
 } from '@/utils/faceGeometry';
 import {
+  loadImage,
   renderTryOnCanvas,
   downloadCanvasAsPng,
 } from '@/utils/canvasRenderer';
@@ -55,7 +56,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
 
   // Source Media State
   const [imageSource, setImageSource] = useState<HTMLImageElement | null>(null);
-  const [imageSrcUrl, setImageSrcUrl] = useState<string | null>(null);
+  const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [cameraCountdown, setCameraCountdown] = useState<number | null>(null);
 
@@ -65,6 +66,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const [scaleAdjustment, setScaleAdjustment] = useState<number>(1.0);
   const [offsetYAdjustment, setOffsetYAdjustment] = useState<number>(0);
   const [showFineTune, setShowFineTune] = useState<boolean>(false);
+  const [isRenderingCanvas, setIsRenderingCanvas] = useState<boolean>(false);
 
   // DOM Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -73,24 +75,77 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const countdownTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Redraw canvas whenever eyewear, mesh toggle, or fine-tuning sliders change
-  const triggerCanvasRender = useCallback(() => {
-    if (!canvasRef.current || !imageSource) return;
+  // Redraw canvas whenever imageSrc, eyewear, mesh toggle, analyzing state, or fine-tuning sliders change
+  const triggerCanvasRender = useCallback(async () => {
+    const activeSource = imageSource || imageSrc;
+    if (!canvasRef.current || !activeSource || analyzing) return;
 
+    setIsRenderingCanvas(true);
+    try {
+      await renderTryOnCanvas({
+        canvas: canvasRef.current,
+        sourceImage: activeSource,
+        metrics: currentMetrics,
+        selectedEyewear,
+        showFaceMesh,
+        scaleAdjustment,
+        offsetYAdjustment,
+      });
+    } catch (err) {
+      console.error('Gagal merender kanvas Try-On:', err);
+    } finally {
+      setIsRenderingCanvas(false);
+    }
+  }, [
+    imageSource,
+    imageSrc,
+    analyzing,
+    currentMetrics,
+    selectedEyewear,
+    showFaceMesh,
+    scaleAdjustment,
+    offsetYAdjustment,
+  ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const activeSource = imageSource || imageSrc;
+    if (!canvasRef.current || !activeSource || analyzing) return;
+
+    setIsRenderingCanvas(true);
     renderTryOnCanvas({
       canvas: canvasRef.current,
-      sourceImage: imageSource,
+      sourceImage: activeSource,
       metrics: currentMetrics,
       selectedEyewear,
       showFaceMesh,
       scaleAdjustment,
       offsetYAdjustment,
-    });
-  }, [imageSource, currentMetrics, selectedEyewear, showFaceMesh, scaleAdjustment, offsetYAdjustment]);
+    })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error('Gagal merender kanvas Try-On:', err);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsRenderingCanvas(false);
+        }
+      });
 
-  useEffect(() => {
-    triggerCanvasRender();
-  }, [triggerCanvasRender]);
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    imageSource,
+    imageSrc,
+    analyzing,
+    currentMetrics,
+    selectedEyewear,
+    showFaceMesh,
+    scaleAdjustment,
+    offsetYAdjustment,
+  ]);
 
   // Window Resize
   useEffect(() => {
@@ -201,6 +256,8 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
       setOffsetYAdjustment(0);
     } catch (err: any) {
       console.error('Error saat analisis wajah:', err);
+      setImageSource(null);
+      setImageSrc(null);
       setErrorMessage(err.message || 'Terjadi kesalahan saat memproses gambar.');
     } finally {
       setAnalyzing(false);
@@ -277,15 +334,18 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     if (onReset) onReset();
 
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
       const resultUrl = e.target?.result as string;
-      setImageSrcUrl(resultUrl);
+      if (!resultUrl) return;
+      setImageSrc(resultUrl);
 
-      const img = new Image();
-      img.onload = () => {
-        processImageForLandmarks(img);
-      };
-      img.src = resultUrl;
+      try {
+        const img = await loadImage(resultUrl);
+        await processImageForLandmarks(img);
+      } catch (err: any) {
+        console.error('Gagal memuat foto unggahan:', err);
+        setErrorMessage(err?.message || 'Gagal memuat file gambar yang dipilih.');
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -300,16 +360,18 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   /**
    * Handle Built-in Sample Photos
    */
-  const handleSelectSample = (sample: SampleFace) => {
+  const handleSelectSample = async (sample: SampleFace) => {
     setErrorMessage(null);
     if (onReset) onReset();
-    setImageSrcUrl(sample.thumbnailUrl);
+    setImageSrc(sample.thumbnailUrl);
 
-    const img = new Image();
-    img.onload = () => {
-      processImageForLandmarks(img, sample);
-    };
-    img.src = sample.thumbnailUrl;
+    try {
+      const img = await loadImage(sample.thumbnailUrl);
+      await processImageForLandmarks(img, sample);
+    } catch (err: any) {
+      console.error('Gagal memuat foto sampel:', err);
+      setErrorMessage(err?.message || 'Gagal memuat foto sampel.');
+    }
   };
 
   /**
@@ -318,7 +380,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const startCamera = async () => {
     setErrorMessage(null);
     setImageSource(null);
-    setImageSrcUrl(null);
+    setImageSrc(null);
     setCurrentMetrics(null);
     if (onReset) onReset();
 
@@ -408,26 +470,30 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     ctx.drawImage(video, 0, 0, vWidth, vHeight);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-    const dataUrl = tempCanvas.toDataURL('image/jpeg', 0.95);
+    const dataUrl = tempCanvas.toDataURL('image/png');
 
     stopCamera();
+    setImageSrc(dataUrl);
 
-    const img = new Image();
-    img.onload = () => {
-      setImageSrcUrl(dataUrl);
-      processImageForLandmarks(img);
-    };
-    img.src = dataUrl;
+    loadImage(dataUrl)
+      .then((img) => {
+        processImageForLandmarks(img);
+      })
+      .catch((err) => {
+        console.error('Gagal memuat hasil tangkapan webcam:', err);
+        setErrorMessage('Gagal memuat gambar hasil tangkapan kamera.');
+      });
   };
 
   const resetAnalyzer = () => {
     stopCamera();
     setImageSource(null);
-    setImageSrcUrl(null);
+    setImageSrc(null);
     setCurrentMetrics(null);
     setErrorMessage(null);
     setScaleAdjustment(1.0);
     setOffsetYAdjustment(0);
+    setIsRenderingCanvas(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -481,7 +547,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
       )}
 
       {/* 1. STATE AWAL: SELEKSI SUMBER FOTO */}
-      {!imageSource && !isCameraActive && (
+      {!imageSource && !imageSrc && !isCameraActive && !analyzing && (
         <div className="bg-white rounded-3xl border border-cream-300/80 shadow-lg p-6 sm:p-10 text-center">
           <div className="max-w-xl mx-auto">
             {/* Guide Icon */}
@@ -659,7 +725,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
       )}
 
       {/* 4. STATE HASIL: CANVAS INTERAKTIF & KONTROL VIRTUAL TRY-ON */}
-      {imageSource && !analyzing && (
+      {(imageSource || imageSrc) && !analyzing && (
         <div className="bg-white rounded-3xl border border-cream-300/80 shadow-md p-4 sm:p-6 space-y-4">
           {/* Header Kontrol Canvas */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cream-200">
@@ -770,6 +836,14 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
               ref={canvasRef}
               className="max-h-[560px] w-auto max-w-full object-contain mx-auto transition-transform"
             />
+            {isRenderingCanvas && (
+              <div className="absolute inset-0 bg-charcoal-950/60 backdrop-blur-[2px] flex items-center justify-center">
+                <div className="inline-flex items-center space-x-2.5 px-4 py-2.5 rounded-xl bg-white/95 text-charcoal-900 text-xs font-semibold shadow-lg">
+                  <Loader2 className="w-4 h-4 text-terracotta-600 animate-spin" />
+                  <span>Rendering Try-On...</span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Action Footer */}
