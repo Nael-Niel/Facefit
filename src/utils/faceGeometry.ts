@@ -443,3 +443,80 @@ export async function getFaceLandmarker() {
 
   return landmarkerLoadingPromise;
 }
+
+/**
+ * Singleton Loader untuk MediaPipe Face Landmarker pada mode VIDEO (Real-Time AR Stream)
+ */
+let cachedVideoLandmarker: any = null;
+let videoLandmarkerLoadingPromise: Promise<any> | null = null;
+
+export async function getVideoFaceLandmarker() {
+  if (cachedVideoLandmarker) {
+    return cachedVideoLandmarker;
+  }
+
+  if (videoLandmarkerLoadingPromise) {
+    return videoLandmarkerLoadingPromise;
+  }
+
+  videoLandmarkerLoadingPromise = (async () => {
+    const vision = await import('@mediapipe/tasks-vision');
+    const { FaceLandmarker, FilesetResolver } = vision;
+
+    const filesetResolver = await FilesetResolver.forVisionTasks(
+      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
+    );
+
+    let landmarker;
+    try {
+      landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+        baseOptions: {
+          modelAssetPath:
+            'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+          delegate: 'GPU',
+        },
+        outputFaceBlendshapes: false,
+        runningMode: 'VIDEO',
+        numFaces: 2,
+      });
+    } catch (gpuError) {
+      console.warn('MediaPipe Video GPU delegate gagal, beralih ke CPU delegate:', gpuError);
+      landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+        baseOptions: {
+          modelAssetPath:
+            'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+          delegate: 'CPU',
+        },
+        outputFaceBlendshapes: false,
+        runningMode: 'VIDEO',
+        numFaces: 2,
+      });
+    }
+
+    cachedVideoLandmarker = landmarker;
+    return landmarker;
+  })();
+
+  return videoLandmarkerLoadingPromise;
+}
+
+/**
+ * Mengekstrak 478 titik landmark wajah secara real-time dari elemen HTMLVideoElement
+ */
+export async function detectFaceLandmarksVideo(
+  videoElement: HTMLVideoElement,
+  timestampMs: number
+): Promise<NormalizedLandmark[][]> {
+  if (
+    !videoElement ||
+    videoElement.readyState < 2 ||
+    videoElement.videoWidth === 0 ||
+    videoElement.videoHeight === 0
+  ) {
+    return [];
+  }
+
+  const landmarker = await getVideoFaceLandmarker();
+  const result = landmarker.detectForVideo(videoElement, timestampMs);
+  return (result?.faceLandmarks as NormalizedLandmark[][]) || [];
+}

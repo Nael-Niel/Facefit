@@ -18,6 +18,8 @@ import {
   Loader2,
   Palette,
   User,
+  Video,
+  Square,
 } from 'lucide-react';
 import {
   ClassificationResult,
@@ -25,6 +27,8 @@ import {
   classifyFaceShape,
   extractFaceMetrics,
   getFaceLandmarker,
+  getVideoFaceLandmarker,
+  detectFaceLandmarksVideo,
 } from '@/utils/faceGeometry';
 import {
   loadImage,
@@ -49,12 +53,17 @@ interface FaceAnalyzerProps {
   onSelectEyewear: (eyewear: EyewearModel) => void;
 }
 
+export type InputMode = 'upload' | 'snapshot' | 'ar';
+
 export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   onAnalysisComplete,
   onReset,
   selectedEyewear,
   onSelectEyewear,
 }) => {
+  // Input Mode State
+  const [inputMode, setInputMode] = useState<InputMode>('upload');
+
   // Application State
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [analysisProgress, setAnalysisProgress] = useState<string>('');
@@ -65,6 +74,8 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [cameraCountdown, setCameraCountdown] = useState<number | null>(null);
+  const [isArActive, setIsArActive] = useState<boolean>(false);
+  const [arStatusText, setArStatusText] = useState<string>('Menyiapkan AR Live Filter...');
 
   // Analysis & Render State
   const [currentMetrics, setCurrentMetrics] = useState<FaceMetrics | null>(null);
@@ -78,15 +89,48 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const [isRenderingCanvas, setIsRenderingCanvas] = useState<boolean>(false);
   const [failedThumbnails, setFailedThumbnails] = useState<Record<string, boolean>>({});
 
-  // DOM Refs
+  // DOM & AR Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const arVideoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const countdownTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const isArRunningRef = useRef<boolean>(false);
+  const isProcessingArFrameRef = useRef<boolean>(false);
+  const lastArClassifyTimeRef = useRef<number>(0);
+  const hasSetArDefaultFrameRef = useRef<boolean>(false);
+  const arOptionsRef = useRef({
+    selectedEyewear,
+    showFaceMesh,
+    scaleAdjustment,
+    offsetYAdjustment,
+    selectedFrameColor,
+    selectedLensTint,
+  });
+
+  useEffect(() => {
+    arOptionsRef.current = {
+      selectedEyewear,
+      showFaceMesh,
+      scaleAdjustment,
+      offsetYAdjustment,
+      selectedFrameColor,
+      selectedLensTint,
+    };
+  }, [
+    selectedEyewear,
+    showFaceMesh,
+    scaleAdjustment,
+    offsetYAdjustment,
+    selectedFrameColor,
+    selectedLensTint,
+  ]);
 
   // Redraw canvas whenever imageSrc, eyewear, mesh toggle, analyzing state, or fine-tuning sliders change
   const triggerCanvasRender = useCallback(async () => {
+    if (isArActive) return;
     const activeSource = imageSource || imageSrc;
     if (!canvasRef.current || !activeSource || analyzing) return;
 
@@ -122,6 +166,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   ]);
 
   useEffect(() => {
+    if (isArActive) return;
     let cancelled = false;
     const activeSource = imageSource || imageSrc;
     if (!canvasRef.current || !activeSource || analyzing) return;
@@ -153,6 +198,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
       cancelled = true;
     };
   }, [
+    isArActive,
     imageSource,
     imageSrc,
     analyzing,
@@ -172,18 +218,40 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, [triggerCanvasRender]);
 
-  // Cleanup camera stream on unmount
+  // Helper Cleanup: Hentikan requestAnimationFrame, timer countdown, dan seluruh track kamera
+  const stopAllMediaAndAr = useCallback(() => {
+    isArRunningRef.current = false;
+    isProcessingArFrameRef.current = false;
+
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (countdownTimerRef.current) {
+      clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    if (arVideoRef.current) {
+      arVideoRef.current.srcObject = null;
+    }
+    setIsCameraActive(false);
+    setIsArActive(false);
+    setCameraCountdown(null);
+  }, []);
+
+  // Cleanup camera stream & AR loop on unmount
   useEffect(() => {
     return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
-      }
-      if (countdownTimerRef.current) {
-        clearInterval(countdownTimerRef.current);
-      }
+      stopAllMediaAndAr();
     };
-  }, []);
+  }, [stopAllMediaAndAr]);
 
   // Callback ref untuk elemen video agar stream langsung terpasang begitu video di-mount
   const setVideoRef = useCallback((el: HTMLVideoElement | null) => {
@@ -393,9 +461,11 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   };
 
   /**
-   * Webcam Integration
+   * Webcam Integration (Snapshot Mode)
    */
   const startCamera = async () => {
+    stopAllMediaAndAr();
+    setInputMode('snapshot');
     setErrorMessage(null);
     setImageSource(null);
     setImageSrc(null);
@@ -415,7 +485,6 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
       streamRef.current = stream;
       setIsCameraActive(true);
 
-      // Jika ref sudah ada langsung pasang
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch((err) => console.warn(err));
@@ -430,16 +499,180 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   };
 
   const stopCamera = () => {
-    if (countdownTimerRef.current) {
-      clearInterval(countdownTimerRef.current);
-      countdownTimerRef.current = null;
+    stopAllMediaAndAr();
+  };
+
+  /**
+   * AR Live Filter Mode (Real-Time Webcam Stream + requestAnimationFrame)
+   */
+  const setArVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    arVideoRef.current = el;
+    if (el && streamRef.current && isArRunningRef.current) {
+      el.srcObject = streamRef.current;
+      el.play().catch((err) => {
+        console.warn('Gagal memutar stream AR:', err);
+      });
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
+  }, []);
+
+  const startArLiveFilter = async () => {
+    stopAllMediaAndAr();
+    setInputMode('ar');
+    setErrorMessage(null);
+    setImageSource(null);
+    setImageSrc(null);
+    setCurrentMetrics(null);
+    setArStatusText('Menginisialisasi kamera & model AR...');
+    hasSetArDefaultFrameRef.current = false;
+    lastArClassifyTimeRef.current = 0;
+    if (onReset) onReset();
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          facingMode: 'user',
+        },
+        audio: false,
+      });
+
+      streamRef.current = stream;
+      isArRunningRef.current = true;
+      setIsArActive(true);
+      setScaleAdjustment(1.0);
+      setOffsetYAdjustment(0);
+
+      // Pre-warm MediaPipe VIDEO mode landmarker
+      await getVideoFaceLandmarker();
+
+      if (!isArRunningRef.current) return;
+
+      if (arVideoRef.current) {
+        arVideoRef.current.srcObject = stream;
+        await arVideoRef.current.play().catch((err) => console.warn(err));
+      }
+
+      setArStatusText('AR Live Aktif — Hadapkan wajah ke kamera');
+
+      const renderArFrame = async () => {
+        if (!isArRunningRef.current) return;
+
+        const videoEl = arVideoRef.current;
+        const canvasEl = canvasRef.current;
+
+        if (
+          videoEl &&
+          canvasEl &&
+          videoEl.readyState >= 2 &&
+          videoEl.videoWidth > 0 &&
+          videoEl.videoHeight > 0 &&
+          !isProcessingArFrameRef.current
+        ) {
+          isProcessingArFrameRef.current = true;
+          try {
+            const now = performance.now();
+            const faces = await detectFaceLandmarksVideo(videoEl, now);
+
+            if (!isArRunningRef.current) return;
+
+            let frameMetrics: FaceMetrics | null = null;
+
+            if (faces.length === 1) {
+              frameMetrics = extractFaceMetrics(
+                faces[0],
+                videoEl.videoWidth,
+                videoEl.videoHeight
+              );
+
+              if (now - lastArClassifyTimeRef.current > 800) {
+                lastArClassifyTimeRef.current = now;
+                const classification = classifyFaceShape(frameMetrics);
+                setCurrentMetrics(frameMetrics);
+
+                if (!hasSetArDefaultFrameRef.current) {
+                  hasSetArDefaultFrameRef.current = true;
+                  const shapeSuitability = SUITABILITY_MATRIX[classification.shape];
+                  const bestMatchCategory = Object.keys(shapeSuitability).find(
+                    (cat) => shapeSuitability[cat as EyewearModel['category']] === 'Very Suitable'
+                  ) as EyewearModel['category'] | undefined;
+
+                  const defaultFrame =
+                    EYEWEAR_CATALOG.find(
+                      (frame) => frame.category === (bestMatchCategory || 'Cat-eye')
+                    ) || EYEWEAR_CATALOG[0];
+
+                  onSelectEyewear(defaultFrame);
+                  onAnalysisComplete(classification, defaultFrame);
+                } else {
+                  const activeFrame =
+                    arOptionsRef.current.selectedEyewear || EYEWEAR_CATALOG[0];
+                  onAnalysisComplete(classification, activeFrame);
+                }
+              }
+              setArStatusText('AR Live Aktif • 1 wajah terdeteksi');
+            } else if (faces.length > 1) {
+              setArStatusText('Terdeteksi >1 wajah — pastikan hanya 1 wajah di kamera');
+            } else {
+              setArStatusText('Mencari wajah... hadap lurus ke kamera');
+            }
+
+            const opts = arOptionsRef.current;
+            await renderTryOnCanvas({
+              canvas: canvasEl,
+              sourceImage: videoEl,
+              metrics: frameMetrics,
+              selectedEyewear: frameMetrics ? opts.selectedEyewear : null,
+              showFaceMesh: frameMetrics ? opts.showFaceMesh : false,
+              scaleAdjustment: opts.scaleAdjustment,
+              offsetYAdjustment: opts.offsetYAdjustment,
+              frameColor: opts.selectedFrameColor,
+              lensTint: opts.selectedLensTint,
+            });
+          } catch (arErr) {
+            console.error('Error pada loop frame AR:', arErr);
+          } finally {
+            isProcessingArFrameRef.current = false;
+          }
+        }
+
+        if (isArRunningRef.current) {
+          rafIdRef.current = requestAnimationFrame(renderArFrame);
+        }
+      };
+
+      rafIdRef.current = requestAnimationFrame(renderArFrame);
+    } catch (err: any) {
+      console.error('Gagal memulai AR Live Filter:', err);
+      stopAllMediaAndAr();
+      setErrorMessage(
+        'Tidak dapat memulai AR Live Filter. Pastikan izin kamera diberikan dan perangkat mendukung WebGL/Canvas.'
+      );
     }
-    setIsCameraActive(false);
-    setCameraCountdown(null);
+  };
+
+  const switchInputMode = (mode: InputMode) => {
+    if (mode === inputMode && (mode === 'upload' || isCameraActive || isArActive)) {
+      return;
+    }
+
+    stopAllMediaAndAr();
+    setErrorMessage(null);
+
+    if (mode === 'upload') {
+      setInputMode('upload');
+      setImageSource(null);
+      setImageSrc(null);
+      setCurrentMetrics(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      if (onReset) onReset();
+    } else if (mode === 'snapshot') {
+      startCamera();
+    } else if (mode === 'ar') {
+      startArLiveFilter();
+    }
   };
 
   // Snapshot from Webcam with 3-second countdown
@@ -504,7 +737,8 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   };
 
   const resetAnalyzer = () => {
-    stopCamera();
+    stopAllMediaAndAr();
+    setInputMode('upload');
     setImageSource(null);
     setImageSrc(null);
     setCurrentMetrics(null);
@@ -541,6 +775,61 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
         className="hidden"
       />
 
+      {/* Hidden Video Source for AR Live Filter */}
+      {isArActive && (
+        <video
+          ref={setArVideoRef}
+          autoPlay
+          playsInline
+          muted
+          className="hidden"
+        />
+      )}
+
+      {/* 3-MODE INPUT SELECTOR BAR */}
+      {!analyzing && (
+        <div className="mb-5 p-1.5 rounded-2xl bg-white border border-cream-300/80 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={() => switchInputMode('upload')}
+            className={`inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold transition ${
+              inputMode === 'upload' && !isCameraActive && !isArActive
+                ? 'bg-terracotta-600 text-white shadow-sm'
+                : 'text-charcoal-700 hover:bg-cream-100'
+            }`}
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>1. Upload Foto</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchInputMode('snapshot')}
+            className={`inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold transition ${
+              inputMode === 'snapshot'
+                ? 'bg-terracotta-600 text-white shadow-sm'
+                : 'text-charcoal-700 hover:bg-cream-100'
+            }`}
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>2. Tangkap Foto (Snapshot)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchInputMode('ar')}
+            className={`inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl text-xs font-bold transition ${
+              inputMode === 'ar' || isArActive
+                ? 'bg-olive-700 text-white shadow-sm'
+                : 'text-charcoal-700 hover:bg-cream-100'
+            }`}
+          >
+            <Video className="w-3.5 h-3.5" />
+            <span>3. AR Live Filter</span>
+          </button>
+        </div>
+      )}
+
       {/* ERROR ALERT */}
       {errorMessage && (
         <div className="mb-6 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start space-x-3 shadow-sm animate-in fade-in duration-200">
@@ -567,7 +856,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
       )}
 
       {/* 1. STATE AWAL: SELEKSI SUMBER FOTO */}
-      {!imageSource && !imageSrc && !isCameraActive && !analyzing && (
+      {!imageSource && !imageSrc && !isCameraActive && !isArActive && !analyzing && (
         <div className="bg-white rounded-3xl border border-cream-300/80 shadow-lg p-6 sm:p-10 text-center">
           <div className="max-w-xl mx-auto">
             {/* Guide Icon */}
@@ -576,7 +865,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
             </div>
 
             <h3 className="font-serif text-2xl sm:text-3xl font-bold text-charcoal-900">
-              Unggah Foto Wajah Anda
+              Unggah Foto atau Coba AR Live Filter
             </h3>
             <p className="text-xs sm:text-sm text-charcoal-500 mt-2 leading-relaxed">
               Untuk hasil presisi optimal: pastikan wajah menghadap lurus ke depan, pencahayaan merata,
@@ -584,11 +873,14 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
             </p>
 
             {/* Primary Action Buttons */}
-            <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-4">
+            <div className="mt-8 flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3">
               <button
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  setInputMode('upload');
+                  fileInputRef.current?.click();
+                }}
                 disabled={analyzing}
-                className="w-full sm:w-auto inline-flex items-center justify-center space-x-2.5 px-6 py-3.5 rounded-xl font-medium text-sm text-white bg-terracotta-600 hover:bg-terracotta-700 active:scale-[0.99] transition shadow-md shadow-terracotta-600/25"
+                className="w-full sm:w-auto inline-flex items-center justify-center space-x-2.5 px-5 py-3.5 rounded-xl font-medium text-sm text-white bg-terracotta-600 hover:bg-terracotta-700 active:scale-[0.99] transition shadow-md shadow-terracotta-600/25"
               >
                 <Upload className="w-4 h-4" />
                 <span>Pilih Foto dari Galeri</span>
@@ -597,10 +889,19 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
               <button
                 onClick={startCamera}
                 disabled={analyzing}
-                className="w-full sm:w-auto inline-flex items-center justify-center space-x-2.5 px-6 py-3.5 rounded-xl font-medium text-sm text-charcoal-800 bg-cream-100 hover:bg-cream-200 border border-cream-300 transition"
+                className="w-full sm:w-auto inline-flex items-center justify-center space-x-2.5 px-5 py-3.5 rounded-xl font-medium text-sm text-charcoal-800 bg-cream-100 hover:bg-cream-200 border border-cream-300 transition"
               >
-                <Camera className="w-4 h-4 text-olive-600" />
-                <span>Gunakan Kamera / Webcam</span>
+                <Camera className="w-4 h-4 text-terracotta-600" />
+                <span>Tangkap Foto (Snapshot)</span>
+              </button>
+
+              <button
+                onClick={startArLiveFilter}
+                disabled={analyzing}
+                className="w-full sm:w-auto inline-flex items-center justify-center space-x-2.5 px-5 py-3.5 rounded-xl font-medium text-sm text-white bg-olive-700 hover:bg-olive-800 active:scale-[0.99] transition shadow-md shadow-olive-700/20"
+              >
+                <Video className="w-4 h-4" />
+                <span>AR Live Filter</span>
               </button>
             </div>
 
@@ -757,15 +1058,19 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
         </div>
       )}
 
-      {/* 4. STATE HASIL: CANVAS INTERAKTIF & KONTROL VIRTUAL TRY-ON */}
-      {(imageSource || imageSrc) && !analyzing && (
+      {/* 4. STATE HASIL: CANVAS INTERAKTIF & KONTROL VIRTUAL TRY-ON (STATIS & AR LIVE) */}
+      {(imageSource || imageSrc || isArActive) && !analyzing && (
         <div className="bg-white rounded-3xl border border-cream-300/80 shadow-md p-4 sm:p-6 space-y-4">
           {/* Header Kontrol Canvas */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cream-200">
             <div className="flex items-center space-x-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+              <span
+                className={`w-2.5 h-2.5 rounded-full animate-pulse ${
+                  isArActive ? 'bg-rose-500' : 'bg-emerald-500'
+                }`}
+              />
               <span className="text-xs font-bold uppercase tracking-wider text-charcoal-700">
-                Interactive Try-On Canvas
+                {isArActive ? 'LIVE AR Filter Canvas' : 'Interactive Try-On Canvas'}
               </span>
               {selectedEyewear && (
                 <span className="text-xs text-charcoal-400 hidden sm:inline">
@@ -980,7 +1285,13 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
               ref={canvasRef}
               className="max-h-[560px] w-auto max-w-full object-contain mx-auto transition-transform"
             />
-            {isRenderingCanvas && (
+            {isArActive && (
+              <div className="absolute top-3 left-3 inline-flex items-center space-x-2 px-3 py-1.5 rounded-full bg-charcoal-950/75 backdrop-blur-xs text-white text-[11px] font-semibold border border-white/15">
+                <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                <span>{arStatusText}</span>
+              </div>
+            )}
+            {isRenderingCanvas && !isArActive && (
               <div className="absolute inset-0 bg-charcoal-950/60 backdrop-blur-[2px] flex items-center justify-center">
                 <div className="inline-flex items-center space-x-2.5 px-4 py-2.5 rounded-xl bg-white/95 text-charcoal-900 text-xs font-semibold shadow-lg">
                   <Loader2 className="w-4 h-4 text-terracotta-600 animate-spin" />
@@ -992,20 +1303,30 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
 
           {/* Action Footer */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-            <button
-              onClick={resetAnalyzer}
-              className="inline-flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-charcoal-700 bg-cream-100 hover:bg-cream-200 border border-cream-300 transition"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Ganti Foto / Ulangi</span>
-            </button>
+            {isArActive ? (
+              <button
+                onClick={resetAnalyzer}
+                className="inline-flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Hentikan AR</span>
+              </button>
+            ) : (
+              <button
+                onClick={resetAnalyzer}
+                className="inline-flex items-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-charcoal-700 bg-cream-100 hover:bg-cream-200 border border-cream-300 transition"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Ganti Foto / Ulangi</span>
+              </button>
+            )}
 
             <button
               onClick={handleDownload}
               className="inline-flex items-center space-x-2 px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-terracotta-600 hover:bg-terracotta-700 active:scale-[0.99] transition shadow-md shadow-terracotta-600/20"
             >
               <Download className="w-4 h-4" />
-              <span>Download Hasil Try-On (PNG)</span>
+              <span>{isArActive ? 'Ambil Screenshot AR (PNG)' : 'Download Hasil Try-On (PNG)'}</span>
             </button>
           </div>
         </div>

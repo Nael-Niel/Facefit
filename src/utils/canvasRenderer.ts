@@ -5,7 +5,7 @@ import { FaceMetrics } from './faceGeometry';
 
 export interface RenderOptions {
   canvas: HTMLCanvasElement;
-  sourceImage: HTMLImageElement | string;
+  sourceImage: HTMLImageElement | HTMLVideoElement | string;
   metrics: FaceMetrics | null;
   selectedEyewear: EyewearModel | null;
   showFaceMesh: boolean;
@@ -200,15 +200,32 @@ export async function renderTryOnCanvas({
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  const baseImg =
-    typeof sourceImage === 'string' ? await loadImage(sourceImage) : sourceImage;
+  let baseSource: HTMLImageElement | HTMLVideoElement;
+  let width = 0;
+  let height = 0;
 
-  if (!baseImg.complete || baseImg.naturalWidth === 0 || baseImg.naturalHeight === 0) {
-    throw new Error('Foto dasar belum siap atau memiliki dimensi tidak valid.');
+  if (typeof sourceImage === 'string') {
+    const loadedImg = await loadImage(sourceImage);
+    baseSource = loadedImg;
+    width = loadedImg.naturalWidth;
+    height = loadedImg.naturalHeight;
+  } else if (sourceImage instanceof HTMLVideoElement) {
+    if (sourceImage.readyState < 2 || sourceImage.videoWidth === 0 || sourceImage.videoHeight === 0) {
+      return;
+    }
+    baseSource = sourceImage;
+    width = sourceImage.videoWidth;
+    height = sourceImage.videoHeight;
+  } else {
+    if (!sourceImage.complete || sourceImage.naturalWidth === 0 || sourceImage.naturalHeight === 0) {
+      throw new Error('Foto dasar belum siap atau memiliki dimensi tidak valid.');
+    }
+    baseSource = sourceImage;
+    width = sourceImage.naturalWidth;
+    height = sourceImage.naturalHeight;
   }
 
-  const width = baseImg.naturalWidth;
-  const height = baseImg.naturalHeight;
+  if (width === 0 || height === 0) return;
 
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
@@ -218,8 +235,8 @@ export async function renderTryOnCanvas({
   // 1. Clear Canvas
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // 2. Draw Base Image
-  ctx.drawImage(baseImg, 0, 0, canvas.width, canvas.height);
+  // 2. Draw Base Image / Video Frame
+  ctx.drawImage(baseSource, 0, 0, canvas.width, canvas.height);
 
   if (!metrics) return;
 
