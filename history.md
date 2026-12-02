@@ -142,3 +142,42 @@ Proses *rendering* pada HTML5 `<canvas>` bekerja secara berlapis dan responsif t
   - Menjaga keutuhan logika 478 landmark MediaPipe, klasifikasi 6 bentuk wajah, formula *auto-scaling* `1.15 * L_pipi`, *auto-rotation* $\theta = \text{atan2}$, dan *center snapping* landmark `168`.
   - Memastikan seluruh file pengakses API browser/DOM menggunakan directive `'use client'`.
   - Mendokumentasikan sistem secara utuh melalui berkas `history.md` di direktori akar proyek.
+
+### Tahap Bugfix — Perbaikan Pratinjau Foto & Virtual Try-On Canvas Renderer
+- **Perbaikan Siklus Hidup Komponen (`src/app/page.tsx`):** Mempertahankan `<FaceAnalyzer>` pada posisi pohon React yang konsisten saat `classification` berubah dari `null` ke hasil analisis, sehingga state foto (`imageSource`, `imageSrc`), `currentMetrics`, dan `canvasRef` tidak ter-reset akibat *unmount/remount*.
+- **Pemuatan Asinkron & Urutan Render Ketat (`src/utils/canvasRenderer.ts`):**
+  - Menambahkan helper `loadImage(src: string)` agar gambar dasar termuat 100% (`naturalWidth > 0`, `naturalHeight > 0`) sebelum diproses di `<canvas>`.
+  - Menambahkan penanganan `try-catch` serta pembersihan `URL.revokeObjectURL` pada `getOrCreateSvgImage`.
+  - Menegakkan urutan render: *Clear Canvas* $\rightarrow$ *Draw Base Image* $\rightarrow$ *Draw Face Mesh* (jika aktif) $\rightarrow$ *Draw Glasses Overlay*.
+- **Sinkronisasi State & Indikator Render (`src/components/FaceAnalyzer.tsx`):**
+  - Menambahkan `analyzing` dan `imageSrc` ke `useEffect` render kanvas agar kanvas langsung tergambar setelah `<canvas>` terpasang.
+  - Memperbarui `takeSnapshotNow()` untuk menangkap frame webcam ke data URL `image/png`, menghentikan stream kamera, lalu memproses landmark dan merender kanvas.
+  - Menambahkan indikator status **"Rendering Try-On..."** di atas kanvas dan mereset state gambar jika deteksi wajah gagal.
+- **Verifikasi:** `npx tsc --noEmit` dan `rm -rf .next && npm run build` sukses tanpa error.
+
+### Tahap 2 — Integrasi Fitur Kustomisasi Warna Bingkai & Tint Lensa (Real-Time Swatch)
+- **Definisi Opsi Swatch (`src/data/eyewearData.ts`):**
+  - Menambahkan `FRAME_COLOR_OPTIONS`: Classic Black (`#1E1E1E`), Rose Gold (`#B76E79`), Metallic Gold (`#D4AF37`), Silver (`#C0C0C0`), dan Espresso Tortoise (`#4A2C1D`).
+  - Menambahkan `LENS_TINT_OPTIONS`: Clear / Transparan (`#FFFFFF`, `alpha: 0.06`), Smoke Grey (`#333333`, `alpha: 0.4`), Vintage Amber (`#FFBF00`, `alpha: 0.35`), Ocean Blue (`#0077BE`, `alpha: 0.35`), dan Emerald Green (`#50C878`, `alpha: 0.35`).
+- **Pewarnaan SVG Client-Side (`src/utils/canvasRenderer.ts`):**
+  - Menambahkan parameter `frameColor` dan `lensTint` pada `RenderOptions` dan `renderTryOnCanvas`.
+  - Mengimplementasikan `customizeEyewearSvg` dan `adjustHexBrightness` menggunakan `DOMParser` & `XMLSerializer` untuk memperbarui warna gradasi bingkai, *stroke*, dan opasitas tint lensa secara instan di browser dengan kunci cache kombinasi `${eyewear.id}__${frameColor?.id}__${lensTint?.id}`.
+- **Antarmuka Swatch Real-Time (`src/components/FaceAnalyzer.tsx`):** Menambahkan panel **"Kustomisasi Gaya"** dengan palet tombol lingkaran warna bingkai dan tint lensa (serta tombol *Reset Warna Default*) yang langsung memicu *re-render* `<canvas>`.
+- **Verifikasi:** `npx tsc --noEmit` dan `rm -rf .next && npm run build` sukses tanpa error.
+
+### Tahap Bugfix UI — Perbaikan Pratinjau Thumbnail Foto Sampel Siap Pakai
+- **Struktur Data Sampel (`src/data/samplePhotos.ts`):** Menambahkan properti `url: string` pada interface `SampleFace` dan seluruh item `SAMPLE_PHOTOS` (`Wajah Oval`, `Wajah Bulat (Round)`, `Wajah Kotak (Square)`).
+- **Perbaikan Rendering Thumbnail (`src/components/FaceAnalyzer.tsx`):**
+  - Mengganti `dangerouslySetInnerHTML={{ __html: sample.thumbnailUrl }}` (yang sebelumnya membocorkan teks mentah `data:image/...` ke UI) dengan elemen `<img src={sample.url} alt={sample.name} className="w-full h-full object-cover" />` di dalam wadah `w-12 h-12 rounded-lg overflow-hidden flex-shrink-0 bg-stone-200`.
+  - Menambahkan fallback ikon avatar `User` melalui handler `onError` jika gambar sampel gagal dimuat.
+- **Verifikasi:** `npx tsc --noEmit` dan `rm -rf .next && npm run build` sukses tanpa error.
+
+### Tahap Fitur AR & Revisi Multi-Mode Input — Real-Time Webcam Stream AR Filter
+- **Deteksi Video Stream MediaPipe (`src/utils/faceGeometry.ts`):**
+  - Menambahkan `getVideoFaceLandmarker()` untuk menginisialisasi `FaceLandmarker` pada `runningMode: 'VIDEO'` (GPU delegate dengan *fallback* CPU).
+  - Menambahkan helper `detectFaceLandmarksVideo(videoElement, timestampMs)` untuk ekstraksi 478 landmark secara *real-time* dari aliran webcam.
+- **Dukungan Sumber Video di Kanvas (`src/utils/canvasRenderer.ts`):** Memperluas `RenderOptions.sourceImage` agar menerima `HTMLVideoElement` selain `HTMLImageElement` dan `string`, lengkap dengan validasi `readyState >= 2` dan dimensi `videoWidth`/`videoHeight`.
+- **3 Mode Input Utama & Loop AR (`src/components/FaceAnalyzer.tsx`):**
+  - Menyediakan bilah pemilih 3 mode input: **1. Upload Foto** (beserta 3 contoh foto sampel bawaan), **2. Tangkap Foto (Snapshot)** (dengan hitung mundur 3 detik), dan **3. AR Live Filter** (stream kamera aktif terus-menerus via `requestAnimationFrame` dengan dukungan kustomisasi warna, *Fine-Tuning*, *Face Mesh*, dan *Screenshot AR PNG*).
+  - Menambahkan mekanisme *cleanup* terpusat `stopAllMediaAndAr()` (`cancelAnimationFrame`, `clearInterval`, dan `track.stop()`) saat berpindah mode input, reset, atau *unmount* untuk mencegah *memory leak*.
+- **Verifikasi:** `npx tsc --noEmit` dan `rm -rf .next && npm run build` sukses tanpa error.
