@@ -4,6 +4,35 @@ export type FaceShapeType = 'Oval' | 'Round' | 'Square' | 'Triangle' | 'Heart' |
 
 export type SuitabilityLevel = 'Very Suitable' | 'Suitable' | 'Moderately Suitable' | 'Not Suitable';
 
+export interface FrameColorOption {
+  id: string;
+  name: string;
+  hex: string;
+}
+
+export interface LensTintOption {
+  id: string;
+  name: string;
+  hex: string;
+  alpha: number;
+}
+
+export const FRAME_COLOR_OPTIONS: FrameColorOption[] = [
+  { id: 'classic-black', name: 'Classic Black', hex: '#1E1E1E' },
+  { id: 'rose-gold', name: 'Rose Gold', hex: '#B76E79' },
+  { id: 'metallic-gold', name: 'Metallic Gold', hex: '#D4AF37' },
+  { id: 'silver', name: 'Silver', hex: '#C0C0C0' },
+  { id: 'espresso-tortoise', name: 'Espresso Tortoise', hex: '#4A2C1D' },
+];
+
+export const LENS_TINT_OPTIONS: LensTintOption[] = [
+  { id: 'clear', name: 'Clear / Transparan', hex: '#FFFFFF', alpha: 0.06 },
+  { id: 'smoke-grey', name: 'Smoke Grey', hex: '#333333', alpha: 0.4 },
+  { id: 'vintage-amber', name: 'Vintage Amber', hex: '#FFBF00', alpha: 0.35 },
+  { id: 'ocean-blue', name: 'Ocean Blue', hex: '#0077BE', alpha: 0.35 },
+  { id: 'emerald-green', name: 'Emerald Green', hex: '#50C878', alpha: 0.35 },
+];
+
 export interface EyewearModel {
   id: string;
   name: string;

@@ -16,6 +16,7 @@ import {
   Timer,
   X,
   Loader2,
+  Palette,
 } from 'lucide-react';
 import {
   ClassificationResult,
@@ -33,6 +34,10 @@ import {
   EyewearModel,
   EYEWEAR_CATALOG,
   SUITABILITY_MATRIX,
+  FrameColorOption,
+  LensTintOption,
+  FRAME_COLOR_OPTIONS,
+  LENS_TINT_OPTIONS,
 } from '@/data/eyewearData';
 import { SAMPLE_PHOTOS, SampleFace } from '@/data/samplePhotos';
 
@@ -66,6 +71,9 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const [scaleAdjustment, setScaleAdjustment] = useState<number>(1.0);
   const [offsetYAdjustment, setOffsetYAdjustment] = useState<number>(0);
   const [showFineTune, setShowFineTune] = useState<boolean>(false);
+  const [showStyleCustomizer, setShowStyleCustomizer] = useState<boolean>(true);
+  const [selectedFrameColor, setSelectedFrameColor] = useState<FrameColorOption | null>(null);
+  const [selectedLensTint, setSelectedLensTint] = useState<LensTintOption | null>(null);
   const [isRenderingCanvas, setIsRenderingCanvas] = useState<boolean>(false);
 
   // DOM Refs
@@ -90,6 +98,8 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
         showFaceMesh,
         scaleAdjustment,
         offsetYAdjustment,
+        frameColor: selectedFrameColor,
+        lensTint: selectedLensTint,
       });
     } catch (err) {
       console.error('Gagal merender kanvas Try-On:', err);
@@ -105,6 +115,8 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     showFaceMesh,
     scaleAdjustment,
     offsetYAdjustment,
+    selectedFrameColor,
+    selectedLensTint,
   ]);
 
   useEffect(() => {
@@ -121,6 +133,8 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
       showFaceMesh,
       scaleAdjustment,
       offsetYAdjustment,
+      frameColor: selectedFrameColor,
+      lensTint: selectedLensTint,
     })
       .catch((err) => {
         if (!cancelled) {
@@ -145,6 +159,8 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     showFaceMesh,
     scaleAdjustment,
     offsetYAdjustment,
+    selectedFrameColor,
+    selectedLensTint,
   ]);
 
   // Window Resize
@@ -493,6 +509,8 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     setErrorMessage(null);
     setScaleAdjustment(1.0);
     setOffsetYAdjustment(0);
+    setSelectedFrameColor(null);
+    setSelectedLensTint(null);
     setIsRenderingCanvas(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -741,7 +759,7 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
               )}
             </div>
 
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
               {/* Toggle Face Mesh */}
               <button
                 onClick={() => setShowFaceMesh((prev) => !prev)}
@@ -754,6 +772,20 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
               >
                 {showFaceMesh ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 <span>{showFaceMesh ? 'Sembunyikan Face Mesh' : 'Tampilkan Titik Geometri'}</span>
+              </button>
+
+              {/* Toggle Kustomisasi Gaya */}
+              <button
+                onClick={() => setShowStyleCustomizer((prev) => !prev)}
+                className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition border ${
+                  showStyleCustomizer
+                    ? 'bg-terracotta-100 text-terracotta-800 border-terracotta-300'
+                    : 'bg-cream-100 text-charcoal-700 border-cream-300 hover:bg-cream-200'
+                }`}
+                title="Kustomisasi warna bingkai dan tint lensa"
+              >
+                <Palette className="w-3.5 h-3.5" />
+                <span>Kustomisasi Gaya</span>
               </button>
 
               {/* Toggle Fine Tune */}
@@ -771,6 +803,103 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Kustomisasi Gaya Panel (Frame Colors & Lens Tints) */}
+          {showStyleCustomizer && (
+            <div className="p-4 rounded-xl bg-cream-50 border border-cream-300 text-xs space-y-3 animate-in fade-in duration-150">
+              <div className="flex items-center justify-between font-bold text-charcoal-800">
+                <span className="flex items-center gap-1.5">
+                  <Palette className="w-3.5 h-3.5 text-terracotta-600" />
+                  <span>Kustomisasi Gaya (Real-Time Swatch)</span>
+                </span>
+                {(selectedFrameColor || selectedLensTint) && (
+                  <button
+                    onClick={() => {
+                      setSelectedFrameColor(null);
+                      setSelectedLensTint(null);
+                    }}
+                    className="text-[11px] text-terracotta-600 hover:underline flex items-center gap-1 font-semibold"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset Warna Default
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                {/* Frame Color Swatches */}
+                <div>
+                  <div className="flex items-center justify-between text-charcoal-600 mb-2">
+                    <span>Warna Bingkai:</span>
+                    <span className="font-semibold text-charcoal-900">
+                      {selectedFrameColor ? selectedFrameColor.name : 'Original'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {FRAME_COLOR_OPTIONS.map((color) => {
+                      const isActive = selectedFrameColor?.id === color.id;
+                      return (
+                        <button
+                          key={color.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedFrameColor((prev) => (prev?.id === color.id ? null : color))
+                          }
+                          title={color.name}
+                          aria-label={`Pilih warna bingkai ${color.name}`}
+                          className={`w-7 h-7 rounded-full border transition-transform hover:scale-110 ${
+                            isActive
+                              ? 'ring-2 ring-offset-2 ring-terracotta-600 border-white scale-110'
+                              : 'border-charcoal-300/80'
+                          }`}
+                          style={{ backgroundColor: color.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Lens Tint Swatches */}
+                <div>
+                  <div className="flex items-center justify-between text-charcoal-600 mb-2">
+                    <span>Tint Lensa:</span>
+                    <span className="font-semibold text-charcoal-900">
+                      {selectedLensTint ? selectedLensTint.name : 'Original'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {LENS_TINT_OPTIONS.map((tint) => {
+                      const isActive = selectedLensTint?.id === tint.id;
+                      const isClear = tint.id === 'clear';
+                      return (
+                        <button
+                          key={tint.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedLensTint((prev) => (prev?.id === tint.id ? null : tint))
+                          }
+                          title={tint.name}
+                          aria-label={`Pilih tint lensa ${tint.name}`}
+                          className={`w-7 h-7 rounded-full border transition-transform hover:scale-110 ${
+                            isActive
+                              ? 'ring-2 ring-offset-2 ring-olive-600 border-white scale-110'
+                              : 'border-charcoal-300/80'
+                          }`}
+                          style={{
+                            backgroundColor: isClear ? '#F8FAFC' : tint.hex,
+                            opacity: isClear ? 1 : 0.85,
+                            backgroundImage: isClear
+                              ? 'linear-gradient(135deg, #FFFFFF 45%, #CBD5E1 45%, #CBD5E1 55%, #FFFFFF 55%)'
+                              : undefined,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Fine Tuning Panel (Collapsible) */}
           {showFineTune && (

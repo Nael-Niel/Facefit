@@ -1,6 +1,6 @@
 // src/utils/canvasRenderer.ts
 
-import { EyewearModel } from '@/data/eyewearData';
+import { EyewearModel, FrameColorOption, LensTintOption } from '@/data/eyewearData';
 import { FaceMetrics } from './faceGeometry';
 
 export interface RenderOptions {
@@ -11,9 +11,104 @@ export interface RenderOptions {
   showFaceMesh: boolean;
   scaleAdjustment?: number;
   offsetYAdjustment?: number;
+  frameColor?: FrameColorOption | null;
+  lensTint?: LensTintOption | null;
 }
 
 const svgImageCache = new Map<string, HTMLImageElement>();
+
+/**
+ * Menggeser kecerahan warna hex agar gradasi 3D bingkai tetap terlihat realistis.
+ */
+function adjustHexBrightness(hex: string, factor: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return hex;
+
+  const r = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(0, 2), 16) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(2, 4), 16) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(4, 6), 16) * factor)));
+
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+/**
+ * Menerapkan kustomisasi warna bingkai dan tint lensa pada SVG kacamata secara client-side.
+ */
+function customizeEyewearSvg(
+  svgString: string,
+  frameColor?: FrameColorOption | null,
+  lensTint?: LensTintOption | null
+): string {
+  if (!frameColor && !lensTint) return svgString;
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(svgString, 'image/svg+xml');
+    const svgEl = doc.documentElement;
+
+    if (svgEl.querySelector('parsererror')) {
+      return svgString;
+    }
+
+    if (frameColor) {
+      const baseHex = frameColor.hex;
+      const highlightHex = adjustHexBrightness(baseHex, 1.32);
+      const shadowHex = adjustHexBrightness(baseHex, 0.68);
+      const rimGradientIds = ['cateye-rim', 'sq-rim', 'av-gold', 'rd-rim', 'ov-rim'];
+
+      rimGradientIds.forEach((gradId) => {
+        const grad = svgEl.querySelector(`#${gradId}`);
+        if (!grad) return;
+        const stops = grad.querySelectorAll('stop');
+        stops.forEach((stop, index) => {
+          if (index === 0) {
+            stop.setAttribute('stop-color', highlightHex);
+          } else if (index === stops.length - 1) {
+            stop.setAttribute('stop-color', shadowHex);
+          } else {
+            stop.setAttribute('stop-color', baseHex);
+          }
+        });
+      });
+
+      // Perbarui stroke bingkai luar yang menggunakan warna solid gelap atau url(#av-gold)
+      const strokeElements = svgEl.querySelectorAll('path[stroke], rect[stroke], circle[stroke], ellipse[stroke]');
+      strokeElements.forEach((el) => {
+        const strokeVal = el.getAttribute('stroke') || '';
+        const fillVal = el.getAttribute('fill') || '';
+        if (
+          strokeVal !== '#FFFFFF' &&
+          strokeVal !== 'none' &&
+          !fillVal.includes('lens') &&
+          !strokeVal.startsWith('url(#')
+        ) {
+          el.setAttribute('stroke', shadowHex);
+        }
+      });
+    }
+
+    if (lensTint) {
+      const lensGradientIds = ['cateye-lens', 'sq-lens', 'av-lens', 'rd-lens', 'ov-lens'];
+      lensGradientIds.forEach((gradId) => {
+        const grad = svgEl.querySelector(`#${gradId}`);
+        if (!grad) return;
+        const stops = grad.querySelectorAll('stop');
+        stops.forEach((stop, index) => {
+          stop.setAttribute('stop-color', lensTint.hex);
+          const factor = index === 0 ? 1.0 : index === stops.length - 1 ? 0.55 : 0.78;
+          const stopAlpha = Math.min(0.85, Math.max(0.03, Number((lensTint.alpha * factor).toFixed(3))));
+          stop.setAttribute('stop-opacity', String(stopAlpha));
+        });
+      });
+    }
+
+    const serializer = new XMLSerializer();
+    return serializer.serializeToString(svgEl);
+  } catch (err) {
+    console.warn('Gagal memproses kustomisasi warna SVG, menggunakan aset bawaan:', err);
+    return svgString;
+  }
+}
 
 /**
  * Memastikan gambar (foto dasar maupun data URL) termuat 100% sebelum diproses di canvas.
@@ -39,10 +134,15 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
 }
 
 /**
- * Mendapatkan elemen HTMLImageElement dari string SVG kacamata dengan penanganan error Blob URL.
+ * Mendapatkan elemen HTMLImageElement dari string SVG kacamata dengan dukungan warna bingkai & tint lensa.
  */
-export function getOrCreateSvgImage(eyewear: EyewearModel): Promise<HTMLImageElement> {
-  const cached = svgImageCache.get(eyewear.id);
+export function getOrCreateSvgImage(
+  eyewear: EyewearModel,
+  frameColor?: FrameColorOption | null,
+  lensTint?: LensTintOption | null
+): Promise<HTMLImageElement> {
+  const cacheKey = `${eyewear.id}__${frameColor?.id || 'default'}__${lensTint?.id || 'default'}`;
+  const cached = svgImageCache.get(cacheKey);
   if (cached && cached.complete && cached.naturalWidth > 0) {
     return Promise.resolve(cached);
   }
@@ -50,7 +150,8 @@ export function getOrCreateSvgImage(eyewear: EyewearModel): Promise<HTMLImageEle
   return new Promise((resolve, reject) => {
     let blobUrl: string | null = null;
     try {
-      const blob = new Blob([eyewear.svgString], { type: 'image/svg+xml;charset=utf-8' });
+      const customizedSvg = customizeEyewearSvg(eyewear.svgString, frameColor, lensTint);
+      const blob = new Blob([customizedSvg], { type: 'image/svg+xml;charset=utf-8' });
       blobUrl = URL.createObjectURL(blob);
     } catch (err) {
       console.error('Gagal membuat Blob URL untuk SVG kacamata:', eyewear.name, err);
@@ -63,7 +164,7 @@ export function getOrCreateSvgImage(eyewear: EyewearModel): Promise<HTMLImageEle
       if (blobUrl) {
         URL.revokeObjectURL(blobUrl);
       }
-      svgImageCache.set(eyewear.id, img);
+      svgImageCache.set(cacheKey, img);
       resolve(img);
     };
     img.onerror = () => {
@@ -93,6 +194,8 @@ export async function renderTryOnCanvas({
   showFaceMesh,
   scaleAdjustment = 1.0,
   offsetYAdjustment = 0,
+  frameColor = null,
+  lensTint = null,
 }: RenderOptions): Promise<void> {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -128,7 +231,7 @@ export async function renderTryOnCanvas({
   // 4. Draw Glasses Overlay
   if (selectedEyewear) {
     try {
-      const eyewearImg = await getOrCreateSvgImage(selectedEyewear);
+      const eyewearImg = await getOrCreateSvgImage(selectedEyewear, frameColor, lensTint);
 
       const { eyeLeftOuter, eyeRightOuter, noseBridge, cheekLeft, cheekRight } = metrics.points;
 
