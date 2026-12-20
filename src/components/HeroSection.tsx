@@ -36,7 +36,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 }) => {
   const [selectedShapeFilter, setSelectedShapeFilter] = useState<FaceShapeType>('Oval');
 
-  const faceShapes: FaceShapeType[] = ['Oval', 'Round', 'Square', 'Triangle', 'Heart', 'Diamond'];
+  const faceShapes: FaceShapeType[] = ['Oval', 'Round', 'Square', 'Triangle', 'Heart', 'Diamond', 'Oblong'];
   const frameCategories: EyewearModel['category'][] = ['Cat-eye', 'Square', 'Aviator', 'Round', 'Oval'];
 
   return (

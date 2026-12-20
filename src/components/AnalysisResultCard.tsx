@@ -153,7 +153,7 @@ export const AnalysisResultCard: React.FC<AnalysisResultCardProps> = ({ classifi
         </div>
 
         {/* Ratios Breakdown */}
-        <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-2.5">
           <div className="px-3 py-2 rounded-lg bg-white border border-cream-300">
             <div className="text-[10px] text-charcoal-500">P / L_pipi</div>
             <div className="text-xs font-bold text-charcoal-900">{ratios.lengthToWidth}</div>
@@ -169,6 +169,10 @@ export const AnalysisResultCard: React.FC<AnalysisResultCardProps> = ({ classifi
           <div className="px-3 py-2 rounded-lg bg-white border border-cream-300">
             <div className="text-[10px] text-charcoal-500">L_dahi / L_rahang</div>
             <div className="text-xs font-bold text-charcoal-900">{ratios.foreheadToJaw}</div>
+          </div>
+          <div className="px-3 py-2 rounded-lg bg-white border border-cream-300 col-span-2 sm:col-span-1">
+            <div className="text-[10px] text-charcoal-500">Sudut Rahang</div>
+            <div className="text-xs font-bold text-charcoal-900">{ratios.jawAngleDeg}°</div>
           </div>
         </div>
       </div>

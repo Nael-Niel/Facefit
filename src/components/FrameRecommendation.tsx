@@ -3,14 +3,11 @@
 
 import React from 'react';
 import {
-  EYEWEAR_CATALOG,
-  SUITABILITY_MATRIX,
-  SUITABILITY_CONFIG,
+  getRankedFramesForShape,
   EyewearModel,
   FaceShapeType,
-  SuitabilityLevel,
 } from '@/data/eyewearData';
-import { Glasses, Sparkles, Check, ChevronRight } from 'lucide-react';
+import { Glasses, Check, ChevronRight, Sparkles } from 'lucide-react';
 
 interface FrameRecommendationProps {
   faceShape: FaceShapeType;
@@ -23,18 +20,7 @@ export const FrameRecommendation: React.FC<FrameRecommendationProps> = ({
   selectedFrameId,
   onSelectFrame,
 }) => {
-  // Ambil kecocokan masing-masing kacamata dan urutkan berdasarkan skor tertinggi (Very Suitable -> Not Suitable)
-  const rankedFrames = [...EYEWEAR_CATALOG]
-    .map((frame) => {
-      const suitability = SUITABILITY_MATRIX[faceShape][frame.category];
-      const config = SUITABILITY_CONFIG[suitability];
-      return {
-        frame,
-        suitability,
-        config,
-      };
-    })
-    .sort((a, b) => b.config.score - a.config.score);
+  const rankedFrames = getRankedFramesForShape(faceShape);
 
   return (
     <div className="bg-white rounded-2xl border border-cream-300/80 shadow-md p-6 space-y-4">
@@ -45,18 +31,19 @@ export const FrameRecommendation: React.FC<FrameRecommendationProps> = ({
             <span>Koleksi Frame & Rekomendasi</span>
           </div>
           <h3 className="font-serif text-xl font-bold text-charcoal-900 mt-0.5">
-            Pilihan Frame untuk Wajah {faceShape}
+            Pilihan Frame Terbaik untuk Wajah {faceShape}
           </h3>
         </div>
         <span className="text-xs text-charcoal-500 hidden sm:inline">
-          Klik frame untuk Virtual Try-On
+          Diurutkan khusus untuk bentuk {faceShape}
         </span>
       </div>
 
       {/* Frame Cards List */}
       <div className="grid grid-cols-1 gap-3.5">
-        {rankedFrames.map(({ frame, suitability, config }) => {
+        {rankedFrames.map(({ frame, suitability, matchScore, reason, config }, index) => {
           const isSelected = selectedFrameId === frame.id;
+          const isTopPick = index === 0 && suitability === 'Very Suitable';
 
           return (
             <div
@@ -73,7 +60,7 @@ export const FrameRecommendation: React.FC<FrameRecommendationProps> = ({
                 <div className="flex items-center space-x-4">
                   {/* Eyewear SVG Thumbnail */}
                   <div
-                    className={`w-28 h-16 shrink-0 rounded-lg p-2 flex items-center justify-center border transition ${
+                    className={`w-28 h-16 shrink-0 rounded-lg p-1.5 flex items-center justify-center border transition overflow-hidden [&>svg]:w-full [&>svg]:h-full ${
                       isSelected
                         ? 'bg-white border-terracotta-300 shadow-sm'
                         : 'bg-cream-100 border-cream-200 group-hover:bg-white'
@@ -83,7 +70,13 @@ export const FrameRecommendation: React.FC<FrameRecommendationProps> = ({
 
                   {/* Text Details */}
                   <div>
-                    <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isTopPick && (
+                        <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-terracotta-600 text-white text-[10px] font-bold">
+                          <Sparkles className="w-2.5 h-2.5" />
+                          <span>Top #1 {faceShape}</span>
+                        </span>
+                      )}
                       <span className="text-xs font-semibold text-charcoal-400 uppercase tracking-wider">
                         {frame.category}
                       </span>
@@ -97,20 +90,25 @@ export const FrameRecommendation: React.FC<FrameRecommendationProps> = ({
                       {frame.name}
                     </h4>
 
-                    <p className="text-xs text-charcoal-500 line-clamp-1 mt-1">
-                      {frame.description}
+                    <p className="text-xs text-charcoal-600 line-clamp-2 mt-1 leading-relaxed">
+                      {reason}
                     </p>
                   </div>
                 </div>
 
                 {/* Suitability Badge & Action */}
                 <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 shrink-0">
-                  <span
-                    className={`inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-bold border ${config.badgeBg} ${config.badgeBorder}`}
-                  >
-                    <span className={`w-2 h-2 rounded-full ${config.dotColor}`} />
-                    <span>{suitability}</span>
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-charcoal-500">
+                      {matchScore}%
+                    </span>
+                    <span
+                      className={`inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-bold border ${config.badgeBg} ${config.badgeBorder}`}
+                    >
+                      <span className={`w-2 h-2 rounded-full ${config.dotColor}`} />
+                      <span>{suitability}</span>
+                    </span>
+                  </div>
 
                   <button
                     className={`text-xs font-semibold px-3 py-1.5 rounded-lg transition flex items-center space-x-1 ${

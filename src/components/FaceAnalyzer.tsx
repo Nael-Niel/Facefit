@@ -20,10 +20,17 @@ import {
   User,
   Video,
   Square,
+  Sun,
+  Compass,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   ClassificationResult,
   FaceMetrics,
+  FaceQualityStatus,
+  FaceShapeStabilizer,
+  ArPoseSmoother,
+  assessFaceQuality,
   classifyFaceShape,
   extractFaceMetrics,
   getFaceLandmarker,
@@ -38,7 +45,7 @@ import {
 import {
   EyewearModel,
   EYEWEAR_CATALOG,
-  SUITABILITY_MATRIX,
+  getRankedFramesForShape,
   FrameColorOption,
   LensTintOption,
   FRAME_COLOR_OPTIONS,
@@ -88,6 +95,13 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const [selectedLensTint, setSelectedLensTint] = useState<LensTintOption | null>(null);
   const [isRenderingCanvas, setIsRenderingCanvas] = useState<boolean>(false);
   const [failedThumbnails, setFailedThumbnails] = useState<Record<string, boolean>>({});
+  const [faceQuality, setFaceQuality] = useState<FaceQualityStatus | null>(null);
+  const [arStability, setArStability] = useState<{
+    isStabilized: boolean;
+    bufferCount: number;
+    windowSize: number;
+    stabilityPercent: number;
+  } | null>(null);
 
   // DOM & AR Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -100,7 +114,10 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
   const isArRunningRef = useRef<boolean>(false);
   const isProcessingArFrameRef = useRef<boolean>(false);
   const lastArClassifyTimeRef = useRef<number>(0);
+  const lastQualityCheckTimeRef = useRef<number>(0);
   const hasSetArDefaultFrameRef = useRef<boolean>(false);
+  const stabilizerRef = useRef<FaceShapeStabilizer>(new FaceShapeStabilizer(18));
+  const poseSmootherRef = useRef<ArPoseSmoother>(new ArPoseSmoother(0.45));
   const arOptionsRef = useRef({
     selectedEyewear,
     showFaceMesh,
@@ -244,6 +261,10 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     setIsCameraActive(false);
     setIsArActive(false);
     setCameraCountdown(null);
+    stabilizerRef.current.reset();
+    poseSmootherRef.current.reset();
+    setArStability(null);
+    setFaceQuality(null);
   }, []);
 
   // Cleanup camera stream & AR loop on unmount
@@ -318,21 +339,18 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
         imgElement.naturalHeight || 800
       );
 
+      const quality = assessFaceQuality(imgElement, metrics);
+      setFaceQuality(quality);
+
       // Klasifikasi Bentuk Wajah
       const classification = classifyFaceShape(metrics);
 
       setCurrentMetrics(metrics);
       setImageSource(imgElement);
 
-      // Pilih default kacamata pertama yang 'Very Suitable' untuk bentuk wajah ini
-      const shapeSuitability = SUITABILITY_MATRIX[classification.shape];
-      const bestMatchCategory = Object.keys(shapeSuitability).find(
-        (cat) => shapeSuitability[cat as EyewearModel['category']] === 'Very Suitable'
-      ) as EyewearModel['category'] | undefined;
-
+      // Pilih default kacamata peringkat #1 paling cocok untuk bentuk wajah ini
       const defaultFrame =
-        EYEWEAR_CATALOG.find((frame) => frame.category === (bestMatchCategory || 'Cat-eye')) ||
-        EYEWEAR_CATALOG[0];
+        getRankedFramesForShape(classification.shape)[0]?.frame || EYEWEAR_CATALOG[0];
 
       onSelectEyewear(defaultFrame);
       onAnalysisComplete(classification, defaultFrame);
@@ -364,16 +382,32 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     const faceHeight = cheekWidth * sample.fallbackRatios.lengthToWidth;
     const jawWidth = cheekWidth * sample.fallbackRatios.jawToCheek;
     const foreheadWidth = cheekWidth * sample.fallbackRatios.foreheadToCheek;
+    const ipdPx = cheekWidth * 0.46;
+    const jawAngleDeg = sample.shapeHint === 'Square' ? 122 : sample.shapeHint === 'Round' ? 139 : 134;
 
     const metrics: FaceMetrics = {
       faceHeight,
       foreheadWidth,
       cheekboneWidth: cheekWidth,
       jawWidth,
+      jawAngleDeg,
+      rawCheekboneWidth: cheekWidth,
+      ipdPx,
+      ipdNormalized: ipdPx,
+      templeSpanPx: cheekWidth * 0.98,
       lengthToWidthRatio: sample.fallbackRatios.lengthToWidth,
       jawToCheekRatio: sample.fallbackRatios.jawToCheek,
       foreheadToCheekRatio: sample.fallbackRatios.foreheadToCheek,
       foreheadToJawRatio: sample.fallbackRatios.foreheadToJaw,
+      pose: {
+        rollRad: 0,
+        yawRad: 0,
+        pitchRad: 0,
+        rollDeg: 0,
+        yawDeg: 0,
+        pitchDeg: 0,
+      },
+      isFrontalForClassification: true,
       points: {
         foreheadTop: { x: cx, y: cy - faceHeight * 0.5 },
         chinBottom: { x: cx, y: cy + faceHeight * 0.5 },
@@ -383,26 +417,41 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
         cheekRight: { x: cx + cheekWidth / 2, y: cy },
         jawLeft: { x: cx - jawWidth / 2, y: cy + faceHeight * 0.3 },
         jawRight: { x: cx + jawWidth / 2, y: cy + faceHeight * 0.3 },
-        eyeLeftOuter: { x: cx - cheekWidth * 0.32, y: cy - faceHeight * 0.1 },
-        eyeRightOuter: { x: cx + cheekWidth * 0.32, y: cy - faceHeight * 0.1 },
-        noseBridge: { x: cx, y: cy - faceHeight * 0.08 },
+        jawUpperLeft: { x: cx - cheekWidth * 0.48, y: cy + faceHeight * 0.08 },
+        jawUpperRight: { x: cx + cheekWidth * 0.48, y: cy + faceHeight * 0.08 },
+        chinLeft: { x: cx - jawWidth * 0.22, y: cy + faceHeight * 0.46 },
+        chinRight: { x: cx + jawWidth * 0.22, y: cy + faceHeight * 0.46 },
+        eyeLeftOuter: { x: cx - cheekWidth * 0.33, y: cy - faceHeight * 0.09 },
+        eyeLeftInner: { x: cx - cheekWidth * 0.15, y: cy - faceHeight * 0.09 },
+        eyeRightInner: { x: cx + cheekWidth * 0.15, y: cy - faceHeight * 0.09 },
+        eyeRightOuter: { x: cx + cheekWidth * 0.33, y: cy - faceHeight * 0.09 },
+        pupilLeft: { x: cx - ipdPx / 2, y: cy - faceHeight * 0.09 },
+        pupilRight: { x: cx + ipdPx / 2, y: cy - faceHeight * 0.09 },
+        noseBridge: { x: cx, y: cy - faceHeight * 0.11 },
+        noseBridgeMid: { x: cx, y: cy - faceHeight * 0.085 },
+        noseTip: { x: cx, y: cy + faceHeight * 0.08 },
+        earLeft: { x: cx - cheekWidth * 0.47, y: cy - faceHeight * 0.08 },
+        earRight: { x: cx + cheekWidth * 0.47, y: cy - faceHeight * 0.08 },
       },
       imageWidth: width,
       imageHeight: height,
     };
 
+    setFaceQuality({
+      isFrontal: true,
+      isTilted: false,
+      poseWarning: null,
+      lightingStatus: 'good',
+      avgLuminance: 165,
+      lightingWarning: null,
+    });
+
     const classification = classifyFaceShape(metrics);
     setCurrentMetrics(metrics);
     setImageSource(imgElement);
 
-    const shapeSuitability = SUITABILITY_MATRIX[classification.shape];
-    const bestMatchCategory = Object.keys(shapeSuitability).find(
-      (cat) => shapeSuitability[cat as EyewearModel['category']] === 'Very Suitable'
-    ) as EyewearModel['category'] | undefined;
-
     const defaultFrame =
-      EYEWEAR_CATALOG.find((frame) => frame.category === (bestMatchCategory || 'Cat-eye')) ||
-      EYEWEAR_CATALOG[0];
+      getRankedFramesForShape(classification.shape)[0]?.frame || EYEWEAR_CATALOG[0];
 
     onSelectEyewear(defaultFrame);
     onAnalysisComplete(classification, defaultFrame);
@@ -525,6 +574,9 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
     setArStatusText('Menginisialisasi kamera & model AR...');
     hasSetArDefaultFrameRef.current = false;
     lastArClassifyTimeRef.current = 0;
+    lastQualityCheckTimeRef.current = 0;
+    stabilizerRef.current.reset();
+    poseSmootherRef.current.reset();
     if (onReset) onReset();
 
     try {
@@ -579,41 +631,59 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
             let frameMetrics: FaceMetrics | null = null;
 
             if (faces.length === 1) {
-              frameMetrics = extractFaceMetrics(
+              const rawMetrics = extractFaceMetrics(
                 faces[0],
                 videoEl.videoWidth,
                 videoEl.videoHeight
               );
+              frameMetrics = poseSmootherRef.current.smooth(rawMetrics);
 
-              if (now - lastArClassifyTimeRef.current > 800) {
+              // Jalankan temporal smoothing / majority voting (18 frame saat menghadap lurus)
+              const stabilized = stabilizerRef.current.pushFrame(rawMetrics);
+
+              if (now - lastQualityCheckTimeRef.current > 350) {
+                lastQualityCheckTimeRef.current = now;
+                const quality = assessFaceQuality(videoEl, rawMetrics);
+                setFaceQuality(quality);
+                setArStability({
+                  isStabilized: stabilized.isStabilized,
+                  bufferCount: stabilized.bufferCount,
+                  windowSize: stabilized.windowSize,
+                  stabilityPercent: stabilized.stabilityPercent,
+                });
+              }
+
+              if (!hasSetArDefaultFrameRef.current || now - lastArClassifyTimeRef.current > 650) {
                 lastArClassifyTimeRef.current = now;
-                const classification = classifyFaceShape(frameMetrics);
                 setCurrentMetrics(frameMetrics);
 
                 if (!hasSetArDefaultFrameRef.current) {
                   hasSetArDefaultFrameRef.current = true;
-                  const shapeSuitability = SUITABILITY_MATRIX[classification.shape];
-                  const bestMatchCategory = Object.keys(shapeSuitability).find(
-                    (cat) => shapeSuitability[cat as EyewearModel['category']] === 'Very Suitable'
-                  ) as EyewearModel['category'] | undefined;
-
                   const defaultFrame =
-                    EYEWEAR_CATALOG.find(
-                      (frame) => frame.category === (bestMatchCategory || 'Cat-eye')
-                    ) || EYEWEAR_CATALOG[0];
+                    getRankedFramesForShape(stabilized.result.shape)[0]?.frame ||
+                    EYEWEAR_CATALOG[0];
 
                   onSelectEyewear(defaultFrame);
-                  onAnalysisComplete(classification, defaultFrame);
+                  onAnalysisComplete(stabilized.result, defaultFrame);
                 } else {
                   const activeFrame =
                     arOptionsRef.current.selectedEyewear || EYEWEAR_CATALOG[0];
-                  onAnalysisComplete(classification, activeFrame);
+                  onAnalysisComplete(stabilized.result, activeFrame);
                 }
               }
-              setArStatusText('AR Live Aktif • 1 wajah terdeteksi');
+
+              if (!rawMetrics.isFrontalForClassification) {
+                setArStatusText('AR Live • Mode Putar Kepala (klasifikasi dijeda agar stabil)');
+              } else if (stabilized.isStabilized) {
+                setArStatusText('AR Live Aktif • Klasifikasi Stabil');
+              } else {
+                setArStatusText(`AR Live • Menstabilkan bentuk wajah (${stabilized.bufferCount}/${stabilized.windowSize})`);
+              }
             } else if (faces.length > 1) {
+              poseSmootherRef.current.reset();
               setArStatusText('Terdeteksi >1 wajah — pastikan hanya 1 wajah di kamera');
             } else {
+              poseSmootherRef.current.reset();
               setArStatusText('Mencari wajah... hadap lurus ke kamera');
             }
 
@@ -1286,11 +1356,49 @@ export const FaceAnalyzer: React.FC<FaceAnalyzerProps> = ({
               className="max-h-[560px] w-auto max-w-full object-contain mx-auto transition-transform"
             />
             {isArActive && (
-              <div className="absolute top-3 left-3 inline-flex items-center space-x-2 px-3 py-1.5 rounded-full bg-charcoal-950/75 backdrop-blur-xs text-white text-[11px] font-semibold border border-white/15">
-                <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
-                <span>{arStatusText}</span>
+              <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                <div className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-full bg-charcoal-950/75 backdrop-blur-xs text-white text-[11px] font-semibold border border-white/15">
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                  <span>{arStatusText}</span>
+                </div>
+
+                {arStability && (
+                  <div
+                    className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-xs ${
+                      arStability.isStabilized
+                        ? 'bg-emerald-950/75 text-emerald-200 border-emerald-400/30'
+                        : 'bg-amber-950/75 text-amber-200 border-amber-400/30'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    <span>
+                      {arStability.isStabilized
+                        ? 'Stabil (18-Frame Lock)'
+                        : `Stabilisasi ${arStability.bufferCount}/${arStability.windowSize}`}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
+
+            {/* Indikator Posisi Wajah Miring / Pencahayaan Kurang */}
+            {faceQuality && (faceQuality.poseWarning || faceQuality.lightingWarning) && (
+              <div className="absolute bottom-3 left-3 right-3 flex flex-col gap-1.5 pointer-events-none">
+                {faceQuality.poseWarning && (
+                  <div className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-amber-950/85 backdrop-blur-xs text-amber-100 text-[11px] font-medium border border-amber-400/40 shadow-md self-start">
+                    <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>{faceQuality.poseWarning}</span>
+                  </div>
+                )}
+                {faceQuality.lightingWarning && (
+                  <div className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-amber-950/85 backdrop-blur-xs text-amber-100 text-[11px] font-medium border border-amber-400/40 shadow-md self-start">
+                    <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>{faceQuality.lightingWarning}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
             {isRenderingCanvas && !isArActive && (
               <div className="absolute inset-0 bg-charcoal-950/60 backdrop-blur-[2px] flex items-center justify-center">
                 <div className="inline-flex items-center space-x-2.5 px-4 py-2.5 rounded-xl bg-white/95 text-charcoal-900 text-xs font-semibold shadow-lg">

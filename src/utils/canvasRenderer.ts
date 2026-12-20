@@ -1,7 +1,7 @@
 // src/utils/canvasRenderer.ts
 
 import { EyewearModel, FrameColorOption, LensTintOption } from '@/data/eyewearData';
-import { FaceMetrics } from './faceGeometry';
+import { FaceMetrics, Point2D } from './faceGeometry';
 
 export interface RenderOptions {
   canvas: HTMLCanvasElement;
@@ -52,13 +52,13 @@ function customizeEyewearSvg(
 
     if (frameColor) {
       const baseHex = frameColor.hex;
-      const highlightHex = adjustHexBrightness(baseHex, 1.32);
-      const shadowHex = adjustHexBrightness(baseHex, 0.68);
-      const rimGradientIds = ['cateye-rim', 'sq-rim', 'av-gold', 'rd-rim', 'ov-rim'];
+      const highlightHex = adjustHexBrightness(baseHex, 1.35);
+      const shadowHex = adjustHexBrightness(baseHex, 0.65);
 
-      rimGradientIds.forEach((gradId) => {
-        const grad = svgEl.querySelector(`#${gradId}`);
-        if (!grad) return;
+      const allGradients = svgEl.querySelectorAll('linearGradient');
+      allGradients.forEach((grad) => {
+        const gradId = grad.getAttribute('id') || '';
+        if (!gradId.endsWith('-rim')) return;
         const stops = grad.querySelectorAll('stop');
         stops.forEach((stop, index) => {
           if (index === 0) {
@@ -71,15 +71,25 @@ function customizeEyewearSvg(
         });
       });
 
-      // Perbarui stroke bingkai luar yang menggunakan warna solid gelap atau url(#av-gold)
+      // Sesuaikan overlay motif tortoise bila user memilih warna solid non-tortoise
+      const tortoiseOverlays = svgEl.querySelectorAll('[data-tortoise-overlay="true"]');
+      tortoiseOverlays.forEach((overlay) => {
+        overlay.setAttribute('opacity', frameColor.id === 'espresso-tortoise' ? '0.78' : '0.08');
+      });
+
+      // Perbarui stroke bingkai luar (tanpa menyentuh highlight putih, kawat nilon, atau groove lensa)
       const strokeElements = svgEl.querySelectorAll('path[stroke], rect[stroke], circle[stroke], ellipse[stroke]');
       strokeElements.forEach((el) => {
         const strokeVal = el.getAttribute('stroke') || '';
         const fillVal = el.getAttribute('fill') || '';
+        const isWhiteHighlight = strokeVal.toUpperCase() === '#FFFFFF';
+        const isLensElement = fillVal.includes('-lens');
+        const isSiliconePad = fillVal.toUpperCase() === '#F7F9FA';
         if (
-          strokeVal !== '#FFFFFF' &&
+          !isWhiteHighlight &&
           strokeVal !== 'none' &&
-          !fillVal.includes('lens') &&
+          !isLensElement &&
+          !isSiliconePad &&
           !strokeVal.startsWith('url(#')
         ) {
           el.setAttribute('stroke', shadowHex);
@@ -88,10 +98,10 @@ function customizeEyewearSvg(
     }
 
     if (lensTint) {
-      const lensGradientIds = ['cateye-lens', 'sq-lens', 'av-lens', 'rd-lens', 'ov-lens'];
-      lensGradientIds.forEach((gradId) => {
-        const grad = svgEl.querySelector(`#${gradId}`);
-        if (!grad) return;
+      const allGradients = svgEl.querySelectorAll('linearGradient');
+      allGradients.forEach((grad) => {
+        const gradId = grad.getAttribute('id') || '';
+        if (!gradId.endsWith('-lens')) return;
         const stops = grad.querySelectorAll('stop');
         stops.forEach((stop, index) => {
           stop.setAttribute('stop-color', lensTint.hex);
@@ -180,11 +190,217 @@ export function getOrCreateSvgImage(
 }
 
 /**
+ * Mengonversi titik koordinat kanvas global ke koordinat lokal frame kacamata
+ * (berpusat di anchorX, anchorY dan diputar sebesar -angle).
+ */
+function toLocalFrameCoord(
+  pt: Point2D,
+  originX: number,
+  originY: number,
+  angle: number
+): Point2D {
+  const dx = pt.x - originX;
+  const dy = pt.y - originY;
+  const cos = Math.cos(-angle);
+  const sin = Math.sin(-angle);
+  return {
+    x: dx * cos - dy * sin,
+    y: dx * sin + dy * cos,
+  };
+}
+
+/**
+ * Menggambar soft drop shadow realistis pada kulit wajah di bawah nose pads dan bingkai bawah.
+ */
+function drawFacialDropShadows(
+  ctx: CanvasRenderingContext2D,
+  glassesWidth: number,
+  glassesHeight: number,
+  eyewear: EyewearModel,
+  yawRad: number
+) {
+  ctx.save();
+  const yawShiftX = -Math.sin(yawRad) * glassesWidth * 0.014;
+  const dropY = glassesHeight * 0.035;
+  const optOffsetY = (0.5 - eyewear.opticalCenterYRatio) * glassesHeight;
+
+  // 1. Bayangan halus di pangkal hidung (di bawah bridge & nose pads)
+  const drawSoftRadial = (cx: number, cy: number, rx: number, ry: number, alpha: number) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / Math.max(1, rx));
+    const grad = ctx.createRadialGradient(0, 0, rx * 0.15, 0, 0, rx);
+    grad.addColorStop(0, `rgba(22, 12, 8, ${alpha})`);
+    grad.addColorStop(0.6, `rgba(22, 12, 8, ${alpha * 0.42})`);
+    grad.addColorStop(1, 'rgba(22, 12, 8, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  // Bayangan bridge & kedua nose pads pada sisi batang hidung
+  drawSoftRadial(yawShiftX, optOffsetY - glassesHeight * 0.18 + dropY, glassesWidth * 0.038, glassesHeight * 0.042, 0.16);
+  drawSoftRadial(-glassesWidth * 0.036 + yawShiftX, optOffsetY - glassesHeight * 0.06 + dropY, glassesWidth * 0.022, glassesHeight * 0.048, 0.17);
+  drawSoftRadial(glassesWidth * 0.036 + yawShiftX, optOffsetY - glassesHeight * 0.06 + dropY, glassesWidth * 0.022, glassesHeight * 0.048, 0.17);
+
+  // 2. Bayangan tipis rim bawah di area tulang pipi atas
+  const lowerRimY = optOffsetY + glassesHeight * 0.34 + dropY;
+  drawSoftRadial(-glassesWidth * 0.22 + yawShiftX, lowerRimY, glassesWidth * 0.14, glassesHeight * 0.055, 0.10);
+  drawSoftRadial(glassesWidth * 0.22 + yawShiftX, lowerRimY, glassesWidth * 0.14, glassesHeight * 0.055, 0.10);
+
+  ctx.restore();
+}
+
+/**
+ * Menggambar gagang samping (temple arms) secara 3D-proyektif dengan occlusion otomatis
+ * mengikuti sudut yaw & pitch kepala serta kontur pelipis/telinga.
+ */
+function drawProjectedTempleArms(
+  ctx: CanvasRenderingContext2D,
+  glassesWidth: number,
+  glassesHeight: number,
+  eyewear: EyewearModel,
+  metrics: FaceMetrics,
+  anchorX: number,
+  anchorY: number,
+  angle: number,
+  frameHex: string
+) {
+  const { yawRad, pitchRad } = metrics.pose;
+  const earLeftLocal = toLocalFrameCoord(metrics.points.earLeft, anchorX, anchorY, angle);
+  const earRightLocal = toLocalFrameCoord(metrics.points.earRight, anchorX, anchorY, angle);
+
+  const highlightHex = adjustHexBrightness(frameHex, 1.32);
+  const shadowHex = adjustHexBrightness(frameHex, 0.58);
+  const isMetal = eyewear.materialStyle === 'metal';
+
+  const drawSingleTemple = (side: -1 | 1) => {
+    // nearness > 0 berarti sisi ini menghadap kamera; < 0 berarti membelakangi kamera (tersembunyi di balik wajah)
+    const nearness = side * Math.sin(yawRad);
+
+    // Hitung faktor occlusion: jika sisi ini menjauh di balik wajah (nearness < -0.04), sembunyikan secara halus
+    let occlusionOpacity = 1.0;
+    if (nearness < -0.04) {
+      occlusionOpacity = Math.max(0, 1 - (-nearness - 0.04) / 0.14);
+    }
+    if (occlusionOpacity <= 0.02) return;
+
+    // Titik pangkal engsel (endpiece) pada frame depan
+    const hingeX = side * glassesWidth * (0.5 - eyewear.hingeInsetRatio);
+    const hingeY = (eyewear.hingeYRatio - eyewear.opticalCenterYRatio) * glassesHeight;
+
+    // Proyeksi 3D gagang ke arah belakang kepala (+Z) dengan rotasi yaw & pitch
+    const templeLength3D = glassesWidth * 0.62;
+    const earDrop3D = glassesHeight * 0.06;
+
+    // Ketika yaw ≈ 0 (wajah lurus), temple arm mengarah sedikit ke belakang pelipis & terpotong kontur pelipis/telinga
+    const projDx = templeLength3D * Math.sin(yawRad);
+    const projDy = -templeLength3D * Math.sin(pitchRad) * 0.85 + earDrop3D * Math.cos(pitchRad);
+
+    // Target landmark telinga/pelipis aktual untuk sisi ini
+    const earTarget = side === -1 ? earLeftLocal : earRightLocal;
+
+    // Pastikan gagang pada sisi yang terlihat memanjang rapi ke arah telinga tanpa memotong masuk ke wajah
+    let endX = hingeX + projDx;
+    let endY = hingeY + projDy;
+
+    if (nearness >= -0.02) {
+      // Pada sisi yang menghadap kamera atau lurus, blend ujung gagang menuju kontur telinga aktual
+      const minOutwardSpan = glassesWidth * 0.04 * (1 - Math.min(1, Math.abs(Math.sin(yawRad)) * 2));
+      const desiredEarX =
+        side === -1
+          ? Math.min(earTarget.x, hingeX - minOutwardSpan)
+          : Math.max(earTarget.x, hingeX + minOutwardSpan);
+
+      const blendWeight = Math.min(0.65, 0.25 + Math.max(0, nearness) * 0.9);
+      endX = endX * (1 - blendWeight) + desiredEarX * blendWeight;
+      endY = endY * (1 - blendWeight * 0.6) + (earTarget.y - glassesHeight * 0.02) * (blendWeight * 0.6);
+
+      // Pastikan sisi jauh tidak pernah menyilang masuk ke dalam lensa/wajah
+      if (side === -1 && endX > hingeX) endX = hingeX;
+      if (side === 1 && endX < hingeX) endX = hingeX;
+    } else {
+      // Sisi yang mulai tersembunyi: jepit/potong gagang tepat pada batas luar pelipis agar tidak menembus wajah
+      const maxInward = glassesWidth * 0.015;
+      if (side === -1 && endX > hingeX + maxInward) endX = hingeX + maxInward;
+      if (side === 1 && endX < hingeX - maxInward) endX = hingeX - maxInward;
+    }
+
+    const spanDist = Math.hypot(endX - hingeX, endY - hingeY);
+    if (spanDist < 2) return;
+
+    // Ketebalan gagang di pangkal engsel dan di ujung telinga
+    const baseThick = isMetal ? Math.max(2.0, glassesHeight * 0.026) : Math.max(3.2, glassesHeight * 0.056);
+    const tipThick = isMetal ? Math.max(1.5, glassesHeight * 0.02) : Math.max(2.2, glassesHeight * 0.036);
+
+    // Titik kontrol kurva halus ke arah belakang & sedikit melengkung di ujung telinga (ear hook)
+    const hookX = endX + side * Math.min(glassesWidth * 0.02, spanDist * 0.08);
+    const hookY = endY + glassesHeight * 0.14;
+    const midX = (hingeX + endX) * 0.52;
+    const midY = (hingeY + endY) * 0.48 - glassesHeight * 0.015;
+
+    ctx.save();
+    ctx.globalAlpha = occlusionOpacity;
+
+    // Bayangan halus gagang di atas pelipis
+    ctx.shadowColor = 'rgba(15, 10, 6, 0.28)';
+    ctx.shadowBlur = Math.max(2, glassesWidth * 0.012);
+    ctx.shadowOffsetY = Math.max(1.5, glassesHeight * 0.02);
+
+    // Bentuk badan gagang tapered dengan bezier atas & bawah
+    const grad = ctx.createLinearGradient(hingeX, hingeY, endX, endY);
+    grad.addColorStop(0, highlightHex);
+    grad.addColorStop(0.45, frameHex);
+    grad.addColorStop(1, shadowHex);
+
+    ctx.beginPath();
+    ctx.moveTo(hingeX, hingeY - baseThick / 2);
+    ctx.quadraticCurveTo(midX, midY - (baseThick + tipThick) * 0.25, endX, endY - tipThick / 2);
+    ctx.lineTo(hookX, hookY - tipThick * 0.35);
+    ctx.lineTo(hookX, hookY + tipThick * 0.45);
+    ctx.lineTo(endX, endY + tipThick / 2);
+    ctx.quadraticCurveTo(midX, midY + (baseThick + tipThick) * 0.25, hingeX, hingeY + baseThick / 2);
+    ctx.closePath();
+
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = shadowHex;
+    ctx.lineWidth = Math.max(0.8, glassesHeight * 0.008);
+    ctx.stroke();
+
+    // Highlight metalik tipis di sisi atas gagang
+    ctx.beginPath();
+    ctx.moveTo(hingeX, hingeY - baseThick * 0.28);
+    ctx.quadraticCurveTo(midX, midY - (baseThick + tipThick) * 0.14, endX, endY - tipThick * 0.22);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = Math.max(0.7, glassesHeight * 0.008);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Metal hinge barrel pin di titik sambungan endpiece
+    ctx.beginPath();
+    ctx.arc(hingeX, hingeY, Math.max(1.4, baseThick * 0.32), 0, Math.PI * 2);
+    ctx.fillStyle = '#E7C96B';
+    ctx.fill();
+
+    ctx.restore();
+  };
+
+  drawSingleTemple(-1);
+  drawSingleTemple(1);
+}
+
+/**
  * Fungsi utama render canvas dengan urutan ketat:
  * 1. Clear Canvas
  * 2. Draw Base Image
  * 3. Draw Mesh / Landmark Lines (jika showFaceMesh === true)
- * 4. Draw Glasses Overlay (Auto-Scaling 1.15 * L_pipi, Auto-Rotation theta, Center Snapping Landmark 168)
+ * 4. Draw Facial Drop Shadows + 3D Temple Arms (Occlusion) + Glasses Front Overlay
+ *    (Kalibrasi IPD + Nose Bridge + Pupil Midpoint + Roll/Yaw/Pitch)
  */
 export async function renderTryOnCanvas({
   canvas,
@@ -250,41 +466,96 @@ export async function renderTryOnCanvas({
     try {
       const eyewearImg = await getOrCreateSvgImage(selectedEyewear, frameColor, lensTint);
 
-      const { eyeLeftOuter, eyeRightOuter, noseBridge, cheekLeft, cheekRight } = metrics.points;
+      const {
+        pupilLeft,
+        pupilRight,
+        noseBridge,
+        noseBridgeMid,
+        cheekLeft,
+        cheekRight,
+      } = metrics.points;
 
-      // Auto-Rotation: theta = atan2(y263 - y33, x263 - x33)
-      const dEyeX = eyeRightOuter.x - eyeLeftOuter.x;
-      const dEyeY = eyeRightOuter.y - eyeLeftOuter.y;
+      // Auto-Rotation mengikuti garis pupil mata
+      const dEyeX = pupilRight.x - pupilLeft.x;
+      const dEyeY = pupilRight.y - pupilLeft.y;
       const angle = Math.atan2(dEyeY, dEyeX);
 
-      // Auto-Scaling: 1.15 * L_pipi dikalikan faktor fine-tuning
-      const cheekWidth = Math.sqrt(
-        Math.pow(cheekRight.x - cheekLeft.x, 2) + Math.pow(cheekRight.y - cheekLeft.y, 2)
-      );
-      const baseWidth = cheekWidth * 1.15;
-      const glassesWidth = baseWidth * scaleAdjustment;
+      // Kalibrasi Skala Proporsional Optik Modern:
+      // Engsel kiri ke kanan mencakup ~94%-98% lebar wajah bagian atas (pelipis ke pelipis / bizygomatic width)
+      const cheekWidth2D = Math.hypot(cheekRight.x - cheekLeft.x, cheekRight.y - cheekLeft.y);
+      const templeSpan2D = metrics.templeSpanPx > 10 ? metrics.templeSpanPx : cheekWidth2D;
+      const bizygomaticWidth = Math.max(cheekWidth2D, templeSpan2D);
+
+      const ipd2D = metrics.ipdPx > 5 ? metrics.ipdPx : Math.hypot(dEyeX, dEyeY);
+      const ipdIdealWidth = ipd2D / (selectedEyewear.lensSpanRatio || 0.465);
+
+      // Dalam SVG, jarak engsel terluar ke engsel terluar adalah ~0.94 dari frameWidth
+      const targetOuterCoverage = 0.96;
+      const outerSpanInSvg = 0.94;
+      const bizyIdealWidth = (bizygomaticWidth * targetOuterCoverage) / outerSpanInSvg;
+
+      const blendedWidth = 0.72 * bizyIdealWidth + 0.28 * ipdIdealWidth;
+      const minClampWidth = bizygomaticWidth * 0.98;
+      const maxClampWidth = bizygomaticWidth * 1.07;
+      const calibratedBaseWidth = Math.max(minClampWidth, Math.min(maxClampWidth, blendedWidth));
+
+      const glassesWidth = calibratedBaseWidth * scaleAdjustment;
       const aspectRatio = selectedEyewear.frameHeight / selectedEyewear.frameWidth;
       const glassesHeight = glassesWidth * aspectRatio;
 
-      // Center Snapping pada Landmark 168 (Nose Bridge) + fine-tuning offset Y lokal
+      // Kalibrasi Titik Jangkar (Pupil Midpoint + Nose Bridge 168 & 6)
+      // agar bridge duduk pas di batang hidung, rim atas tepat di bawah alis, dan rim bawah turun ke atas pipi
+      const pupilMidX = (pupilLeft.x + pupilRight.x) / 2;
+      const pupilMidY = (pupilLeft.y + pupilRight.y) / 2;
+
+      const rawAnchorX = 0.56 * pupilMidX + 0.30 * noseBridgeMid.x + 0.14 * noseBridge.x;
+      const rawAnchorY = 0.56 * pupilMidY + 0.30 * noseBridgeMid.y + 0.14 * noseBridge.y;
+
       const perpX = -Math.sin(angle);
       const perpY = Math.cos(angle);
-      const naturalBridgeOffset = -glassesHeight * 0.04;
-      const totalOffsetY = naturalBridgeOffset + offsetYAdjustment;
+      const naturalBridgeLift = -glassesHeight * 0.015;
+      const totalOffsetY = naturalBridgeLift + offsetYAdjustment;
 
-      const centerX = noseBridge.x + perpX * totalOffsetY;
-      const centerY = noseBridge.y + perpY * totalOffsetY;
+      const anchorX = rawAnchorX + perpX * totalOffsetY;
+      const anchorY = rawAnchorY + perpY * totalOffsetY;
+
+      const activeFrameHex = frameColor?.hex || selectedEyewear.defaultFrameHex;
 
       ctx.save();
-      ctx.translate(centerX, centerY);
+      ctx.translate(anchorX, anchorY);
       ctx.rotate(angle);
+
+      // 4A. Soft Drop Shadow di pangkal hidung & di bawah rim pada kulit wajah
+      drawFacialDropShadows(ctx, glassesWidth, glassesHeight, selectedEyewear, metrics.pose.yawRad);
+
+      // 4B. Temple Arms 3D dengan occlusion otomatis sesuai sudut rotasi yaw/pitch
+      drawProjectedTempleArms(
+        ctx,
+        glassesWidth,
+        glassesHeight,
+        selectedEyewear,
+        metrics,
+        anchorX,
+        anchorY,
+        angle,
+        activeFrameHex
+      );
+
+      // 4C. Gambar Front Frame & Lensa (diposisikan tepat di opticalCenterYRatio)
+      const drawY = -glassesHeight * selectedEyewear.opticalCenterYRatio;
+      ctx.save();
+      ctx.shadowColor = 'rgba(15, 10, 6, 0.24)';
+      ctx.shadowBlur = Math.max(3, glassesWidth * 0.018);
+      ctx.shadowOffsetY = Math.max(2, glassesHeight * 0.03);
       ctx.drawImage(
         eyewearImg,
         -glassesWidth / 2,
-        -glassesHeight / 2,
+        drawY,
         glassesWidth,
         glassesHeight
       );
+      ctx.restore();
+
       ctx.restore();
     } catch (err) {
       console.error('Error saat merender kacamata di canvas:', err);
@@ -293,7 +564,7 @@ export async function renderTryOnCanvas({
 }
 
 /**
- * Menggambar visualisasi garis pengukuran geometri wajah dan titik-titik landmark
+ * Menggambar visualisasi garis pengukuran geometri wajah, pupil, bridge, dan sudut rahang
  */
 function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetrics) {
   const { points } = metrics;
@@ -302,8 +573,8 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
   ctx.save();
 
   const drawMeasureLine = (
-    p1: { x: number; y: number },
-    p2: { x: number; y: number },
+    p1: Point2D,
+    p2: Point2D,
     color: string,
     lineWidth: number,
     label: string,
@@ -341,7 +612,7 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     ctx.fillText(text, midX, midY);
   };
 
-  function drawPoint(p: { x: number; y: number }, color: string, radius: number) {
+  function drawPoint(p: Point2D, color: string, radius: number) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
     ctx.fillStyle = color;
@@ -391,10 +662,34 @@ function drawFaceGeometryMesh(ctx: CanvasRenderingContext2D, metrics: FaceMetric
     `${Math.round(metrics.jawWidth)}px`
   );
 
-  // E. Titik Nose Bridge & Mata
-  drawPoint(points.noseBridge, '#EF4444', 5 * scale);
-  drawPoint(points.eyeLeftOuter, '#10B981', 3.5 * scale);
-  drawPoint(points.eyeRightOuter, '#10B981', 3.5 * scale);
+  // E. Garis Sudut Rahang (Jaw Angle) di sisi kiri & kanan
+  ctx.beginPath();
+  ctx.strokeStyle = '#F59E0B';
+  ctx.lineWidth = 1.8 * scale;
+  ctx.moveTo(points.jawUpperLeft.x, points.jawUpperLeft.y);
+  ctx.lineTo(points.jawLeft.x, points.jawLeft.y);
+  ctx.lineTo(points.chinLeft.x, points.chinLeft.y);
+  ctx.moveTo(points.jawUpperRight.x, points.jawUpperRight.y);
+  ctx.lineTo(points.jawRight.x, points.jawRight.y);
+  ctx.lineTo(points.chinRight.x, points.chinRight.y);
+  ctx.stroke();
+
+  // F. Garis IPD & Titik Jangkar (Pupil, Nose Bridge 168/6, & Pelipis)
+  ctx.beginPath();
+  ctx.strokeStyle = 'rgba(16, 185, 129, 0.8)';
+  ctx.lineWidth = 1.5 * scale;
+  ctx.setLineDash([2 * scale, 2 * scale]);
+  ctx.moveTo(points.pupilLeft.x, points.pupilLeft.y);
+  ctx.lineTo(points.pupilRight.x, points.pupilRight.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  drawPoint(points.noseBridge, '#EF4444', 4.5 * scale);
+  drawPoint(points.noseBridgeMid, '#F97316', 4.5 * scale);
+  drawPoint(points.pupilLeft, '#10B981', 3.5 * scale);
+  drawPoint(points.pupilRight, '#10B981', 3.5 * scale);
+  drawPoint(points.earLeft, '#8B5CF6', 3.5 * scale);
+  drawPoint(points.earRight, '#8B5CF6', 3.5 * scale);
 
   ctx.restore();
 }
